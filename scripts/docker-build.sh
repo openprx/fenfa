@@ -3,13 +3,13 @@ set -eu
 
 # Multi-arch build helper for fenfa
 # Env:
-#   IMAGE       - image name (default: fenfa/fenfa)
-#   TAG         - image tag (default: latest)
+#   IMAGE       - image name (default: fenfa-server)
+#   TAG         - image tag (default: local)
 #   PLATFORMS   - platforms to build (default: linux/amd64,linux/arm64)
 #   PUSH        - set to "true" to push to registry, otherwise --load local (default: false)
 
-IMAGE=${IMAGE:-fenfa/fenfa}
-TAG=${TAG:-latest}
+IMAGE=${IMAGE:-fenfa-server}
+TAG=${TAG:-local}
 PLATFORMS=${PLATFORMS:-linux/amd64,linux/arm64}
 PUSH=${PUSH:-false}
 

@@ -2,7 +2,9 @@
 
 ## Overview
 
-Fenfa is a self-hosted app distribution platform. It follows a simple monolithic architecture: a single Go binary serves the API, admin panel, and public download pages.
+Fenfa is a self-hosted app distribution platform. The Docker server embeds the admin panel and public download pages and owns the API, SQLite database and file storage. The standalone `fenfa` CLI runs on the Agent or CI host, reads local installers and calls that API over HTTP.
+
+When enabled, the same server exposes `/mcp` over Streamable HTTP. A remote Agent can create a draft, resolve platform variants, inspect uploaded releases, and publish the product. The build host uploads each local installer through the existing HTTP upload endpoint using the variant ID.
 
 ```
                     ┌─────────────────────────┐
@@ -17,8 +19,8 @@ Fenfa is a self-hosted app distribution platform. It follows a simple monolithic
                     │  ┌─────────────────────┐ │
                     │  │  Embedded Frontend   │ │
                     │  │  (go:embed)          │ │
-                    │  │  ├─ front/ (Vue 3)   │ │
-                    │  │  └─ admin/ (Vue 3)   │ │
+                    │  │  ├─ front/ (React)   │ │
+                    │  │  └─ admin/ (React)   │ │
                     │  └─────────────────────┘ │
                     │                          │
                     │  ┌─────────────────────┐ │
@@ -109,9 +111,12 @@ Local storage is the default. S3-compatible storage can be configured in admin s
 ## Directory Structure
 
 ```
-cmd/server/              Entry point (main.go)
+cmd/server/              Server entry point in the Docker image
+cmd/fenfa/               Standalone HTTP client entry point
 internal/
-├── config/              Configuration loading
+├── cli/                 CLI commands and batch publishing
+├── client/              HTTP client and connection profiles
+├── config/              Server configuration
 ├── server/
 │   ├── router.go        Route registration
 │   ├── handlers/        HTTP handlers
@@ -121,8 +126,8 @@ internal/
 ├── s3/                  S3 storage client
 └── web/                 Embedded frontend (go:embed)
 web/
-├── front/               Public download page (Vue 3 + Vite)
-└── admin/               Admin panel (Vue 3 + Vite)
+├── front/               Public download page (React + TypeScript + Vite)
+└── admin/               Admin panel (React + TypeScript + Vite)
 scripts/                 Docker build/run/upload helpers
 deploy/                  Nginx config
 docs/                    Documentation
