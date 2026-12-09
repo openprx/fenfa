@@ -15,13 +15,27 @@ import (
 )
 
 // OpenDB opens SQLite with WAL, busy_timeout, prepared statements, and tuned PRAGMAs.
+//
+// Connection PRAGMAs go in the DSN so the driver applies them when it opens
+// each connection. Running them through the prepared-statement cache breaks
+// the database: go-sqlite3 leaves a statement that returned a row (busy_timeout,
+// journal_mode) active, the cache never closes it, and the single connection
+// then holds an open transaction, so no write ever commits.
 func OpenDB(dsn string) (*gorm.DB, error) {
 	lg := logger.New(log.New(os.Stderr, "\r\n", log.LstdFlags), logger.Config{
 		SlowThreshold:             200 * time.Millisecond,
 		LogLevel:                  logger.Warn,
 		IgnoreRecordNotFoundError: true,
 	})
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+	params := "_busy_timeout=5000&_synchronous=NORMAL&_cache_size=-64000"
+	if !strings.Contains(dsn, ":memory:") && !strings.Contains(dsn, "mode=memory") {
+		params += "&_journal_mode=WAL"
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	db, err := gorm.Open(sqlite.Open(dsn+sep+params), &gorm.Config{
 		PrepareStmt:            true,
 		SkipDefaultTransaction: true,
 		Logger:                 lg,
@@ -32,16 +46,10 @@ func OpenDB(dsn string) (*gorm.DB, error) {
 	if sqlDB, err := db.DB(); err == nil {
 		sqlDB.SetMaxOpenConns(1)
 	}
-	for _, p := range []string{
-		"PRAGMA busy_timeout = 5000",
-		"PRAGMA synchronous = NORMAL",
-		"PRAGMA temp_store = MEMORY",
-		"PRAGMA cache_size = -64000",
-	} {
-		_ = db.Exec(p).Error
-	}
-	if !strings.Contains(dsn, ":memory:") && !strings.Contains(dsn, "mode=memory") {
-		_ = db.Exec("PRAGMA journal_mode = WAL").Error
+	// The driver has no DSN option for temp_store. Setting it returns no row,
+	// so the cached statement completes and holds no transaction.
+	if err := db.Exec("PRAGMA temp_store = MEMORY").Error; err != nil {
+		return nil, err
 	}
 	return db, nil
 }

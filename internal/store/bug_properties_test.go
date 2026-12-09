@@ -78,3 +78,44 @@ func TestPropertyAutoMigrateIdempotenceAndUnpublishedPreservation(t *testing.T) 
 		t.Fatalf("AutoMigrate not idempotent: products=%d variants=%d want %d", prodCount, varCount, N)
 	}
 }
+
+// Regression: OpenDB must commit migrations and transactional writes. Running
+// row-returning PRAGMAs through the prepared-statement cache left the single
+// connection inside an open transaction, so every commit failed with
+// "SQL statements in progress" and a fresh database stayed empty.
+func TestOpenDBCommitsWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fenfa.db")
+	db, err := OpenDB(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	t.Cleanup(func() { sqlDB.Close() })
+	if err := AutoMigrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return tx.Create(&Product{ID: "prd_regress", Slug: "regress", Name: "Regress"}).Error
+	}); err != nil {
+		t.Fatalf("transactional write: %v", err)
+	}
+	var timeout int
+	if err := db.Raw("PRAGMA busy_timeout").Scan(&timeout).Error; err != nil || timeout != 5000 {
+		t.Fatalf("busy_timeout = %d, err=%v", timeout, err)
+	}
+
+	other, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open second connection: %v", err)
+	}
+	otherDB, _ := other.DB()
+	t.Cleanup(func() { otherDB.Close() })
+	var n int64
+	if err := other.Model(&Product{}).Where("id = ?", "prd_regress").Count(&n).Error; err != nil || n != 1 {
+		t.Fatalf("committed row not visible to another connection: n=%d err=%v", n, err)
+	}
+	var mode string
+	if err := other.Raw("PRAGMA journal_mode").Scan(&mode).Error; err != nil || mode != "wal" {
+		t.Fatalf("journal_mode = %q, err=%v", mode, err)
+	}
+}
