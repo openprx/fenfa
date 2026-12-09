@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -86,14 +87,27 @@ type cachedManifest struct {
 }
 
 type cachedElig struct {
-	found, expired, allDevices bool
-	udids                      map[string]struct{}
+	found, storeOnly, allDevices bool
+	expiresAt                    time.Time
+	udids                        map[string]struct{}
 }
 
+const (
+	cacheTTL        = 30 * time.Second
+	cacheMaxEntries = 4096
+)
+
+// dbReadCache memoizes read-mostly lookups for one database. GORM creates,
+// updates, and deletes drop every entry, except writes to the events table,
+// which no cached payload reads. The TTL bounds staleness for writes that skip
+// GORM callbacks (the download counter), and the entry cap bounds memory for
+// keys derived from request input such as the Host header.
 type dbReadCache struct {
 	mu      sync.RWMutex
 	writeMu sync.Mutex
 	entries map[string]any
+	born    time.Time
+	gen     uint64
 }
 
 var dbCaches sync.Map // *sql.DB -> *dbReadCache
@@ -109,7 +123,11 @@ func cacheFor(db *gorm.DB) *dbReadCache {
 	c := &dbReadCache{}
 	actual, loaded := dbCaches.LoadOrStore(sqlDB, c)
 	if !loaded {
-		inv := func(*gorm.DB) { c.invalidate() }
+		inv := func(tx *gorm.DB) {
+			if tx.Statement.Table != "events" {
+				c.invalidate()
+			}
+		}
 		_ = db.Callback().Create().After("gorm:create").Register("fenfa:cache_inv_create", inv)
 		_ = db.Callback().Update().After("gorm:update").Register("fenfa:cache_inv_update", inv)
 		_ = db.Callback().Delete().After("gorm:delete").Register("fenfa:cache_inv_delete", inv)
@@ -118,51 +136,56 @@ func cacheFor(db *gorm.DB) *dbReadCache {
 }
 
 func (c *dbReadCache) invalidate() {
-	if c != nil {
-		c.mu.Lock()
-		c.entries = nil
-		c.mu.Unlock()
-	}
+	c.mu.Lock()
+	c.entries = nil
+	c.gen++
+	c.mu.Unlock()
 }
 
-func cacheGet[V any](db *gorm.DB, key string) (V, bool) {
+// cacheGet returns the cached value and the cache generation. On a miss, read
+// the database after this call and pass the generation to cachePut.
+func cacheGet[V any](db *gorm.DB, key string) (V, uint64, bool) {
 	var zero V
 	dc := cacheFor(db)
 	if dc == nil {
-		return zero, false
+		return zero, 0, false
 	}
 	dc.mu.RLock()
-	v, ok := dc.entries[key]
-	dc.mu.RUnlock()
-	if !ok {
-		return zero, false
+	defer dc.mu.RUnlock()
+	if time.Since(dc.born) > cacheTTL {
+		return zero, dc.gen, false
 	}
-	typed, ok := v.(V)
-	return typed, ok
+	typed, ok := dc.entries[key].(V)
+	return typed, dc.gen, ok
 }
 
-func cachePut[V any](db *gorm.DB, key string, val V) {
+// cachePut stores val only if nothing was invalidated since cacheGet returned
+// gen, so a read that raced with a write never caches the pre-write state.
+func cachePut[V any](db *gorm.DB, key string, gen uint64, val V) {
 	dc := cacheFor(db)
 	if dc == nil {
 		return
 	}
 	dc.mu.Lock()
-	if dc.entries == nil {
-		dc.entries = make(map[string]any)
+	defer dc.mu.Unlock()
+	if dc.gen != gen {
+		return
+	}
+	if dc.entries == nil || len(dc.entries) >= cacheMaxEntries || time.Since(dc.born) > cacheTTL {
+		dc.entries, dc.born = make(map[string]any), time.Now()
 	}
 	dc.entries[key] = val
-	dc.mu.Unlock()
 }
 
 func getCachedSettings(db *gorm.DB) (store.SystemSettings, bool) {
-	if s, ok := cacheGet[store.SystemSettings](db, "settings"); ok {
+	s, gen, ok := cacheGet[store.SystemSettings](db, "settings")
+	if ok {
 		return s, true
 	}
-	var s store.SystemSettings
 	if db.Where("id = ?", "default").First(&s).Error != nil {
 		return store.SystemSettings{}, false
 	}
-	cachePut(db, "settings", s)
+	cachePut(db, "settings", gen, s)
 	return s, true
 }
 

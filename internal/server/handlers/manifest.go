@@ -23,12 +23,13 @@ func isIOSManifestUA(ua string) bool {
 }
 
 func loadManifestMeta(db *gorm.DB, releaseID string) cachedManifest {
-	if cm, ok := cacheGet[cachedManifest](db, "mmeta:"+releaseID); ok {
+	cm, gen, ok := cacheGet[cachedManifest](db, "mmeta:"+releaseID)
+	if ok {
 		return cm
 	}
-	cm := computeManifestMeta(db, releaseID)
+	cm = computeManifestMeta(db, releaseID)
 	if cm.status == http.StatusOK {
-		cachePut(db, "mmeta:"+releaseID, cm)
+		cachePut(db, "mmeta:"+releaseID, gen, cm)
 	}
 	return cm
 }
@@ -79,12 +80,13 @@ func IOSManifest(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		}
 		dl := resolvePublicDomains(c, db, cfg).DownloadBase + "/d/" + cm.relID
 		xKey := "mxml:" + cm.relID + "\x00" + dl
-		if xmlBytes, ok := cacheGet[[]byte](db, xKey); ok {
+		xmlBytes, gen, ok := cacheGet[[]byte](db, xKey)
+		if ok {
 			c.Data(http.StatusOK, "application/xml", xmlBytes)
 			return
 		}
-		xmlBytes := []byte(plistTemplate(dl, cm.bundleID, cm.version, cm.title))
-		cachePut(db, xKey, xmlBytes)
+		xmlBytes = []byte(plistTemplate(dl, cm.bundleID, cm.version, cm.title))
+		cachePut(db, xKey, gen, xmlBytes)
 		c.Data(http.StatusOK, "application/xml", xmlBytes)
 	}
 }

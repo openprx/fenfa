@@ -68,7 +68,7 @@ func ProductIcon(db *gorm.DB) gin.HandlerFunc {
 }
 
 func serveCachedIcon(c *gin.Context, db *gorm.DB, key string, resolve func() (string, bool)) {
-	ci, ok := cacheGet[cachedIcon](db, key)
+	ci, gen, ok := cacheGet[cachedIcon](db, key)
 	if !ok {
 		iconPath, found := resolve()
 		if !found {
@@ -81,7 +81,7 @@ func serveCachedIcon(c *gin.Context, db *gorm.DB, key string, resolve func() (st
 			return
 		}
 		ci = cachedIcon{data: b, contentType: safeIconContentType(b), etag: sha256ETag(b)}
-		cachePut(db, key, ci)
+		cachePut(db, key, gen, ci)
 	}
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Cache-Control", "public, max-age=300")
@@ -129,7 +129,10 @@ func Download(db *gorm.DB) gin.HandlerFunc {
 
 		recordDownload := func() {
 			_ = db.Transaction(func(tx *gorm.DB) error {
-				_ = tx.Model(&rel).UpdateColumn("download_count", gorm.Expr("download_count + 1")).Error
+				// Raw SQL on purpose: it skips the cache-invalidation callbacks, so a
+				// download does not flush every cached page. Cached download counts
+				// lag by at most cacheTTL.
+				_ = tx.Exec("UPDATE releases SET download_count = download_count + 1 WHERE id = ?", rel.ID).Error
 				return tx.Create(&store.Event{Type: "download", AppID: rel.AppID, VariantID: rel.VariantID, ReleaseID: rel.ID, IP: c.ClientIP(), UA: c.Request.UserAgent()}).Error
 			})
 		}

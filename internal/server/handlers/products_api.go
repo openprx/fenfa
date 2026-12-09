@@ -59,7 +59,8 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		key := coalesceFirstNonEmpty(c.Param("productID"), c.Param("slug"))
 		domains := resolvePublicDomains(c, db, cfg)
 		cacheKey := "prod:" + key + "\x00" + domains.Primary + "\x00" + domains.DownloadBase
-		if cached, ok := cacheGet[[]byte](db, cacheKey); ok {
+		cached, gen, ok := cacheGet[[]byte](db, cacheKey)
+		if ok {
 			c.Data(http.StatusOK, "application/json; charset=utf-8", cached)
 			return
 		}
@@ -74,7 +75,11 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 
-		variants, releaseMap, profileMap, _ := loadProductTree(db, product.ID, true)
+		variants, releaseMap, profileMap, err := loadProductTree(db, product.ID, true)
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to load product variants")
+			return
+		}
 		productKey := productPathKey(product)
 		items := make([]gin.H, 0, len(variants))
 		for _, v := range variants {
@@ -111,7 +116,7 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			errJSON(c, http.StatusInternalServerError, "ENCODE", err.Error())
 			return
 		}
-		cachePut(db, cacheKey, body)
+		cachePut(db, cacheKey, gen, body)
 		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 	}
 }
@@ -173,7 +178,8 @@ func publicDomainsForRequest(db *gorm.DB, cfg *config.Config, req *http.Request)
 		reqHost = req.Host
 	}
 	dKey := "dom:" + cfg.GetPrimaryDomain() + "\x00" + scheme + "\x00" + reqHost
-	if d, ok := cacheGet[publicDomains](db, dKey); ok {
+	d, gen, ok := cacheGet[publicDomains](db, dKey)
+	if ok {
 		return d
 	}
 	primary, secondary := cfg.GetPrimaryDomain(), []string(nil)
@@ -206,12 +212,12 @@ func publicDomainsForRequest(db *gorm.DB, cfg *config.Config, req *http.Request)
 		}
 		return r
 	}
-	d := publicDomains{Primary: normalize(primary)}
+	d = publicDomains{Primary: normalize(primary)}
 	d.DownloadBase = d.Primary
 	if len(secondary) > 0 && secondary[0] != "" {
 		d.DownloadBase = normalize(secondary[0])
 	}
-	cachePut(db, dKey, d)
+	cachePut(db, dKey, gen, d)
 	return d
 }
 

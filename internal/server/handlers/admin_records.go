@@ -48,18 +48,13 @@ func eventFilterQuery(db *gorm.DB, c *gin.Context) *gorm.DB {
 
 func AdminListEvents(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		key := "aev:" + c.Request.URL.RawQuery
-		if cached, ok := cacheGet[[]byte](db, key); ok {
-			c.Data(http.StatusOK, "application/json; charset=utf-8", cached)
-			return
-		}
+		// Not cached: event writes skip cache invalidation (see cacheFor).
 		q := eventFilterQuery(db, c)
 		var total int64
-		q.Count(&total)
 		limit, offset := parseLimitOffset(c, 100, 1000)
 		var evs []store.Event
-		if q.Order("ts desc").Limit(limit).Offset(offset).Find(&evs).Error != nil {
-			okJSON(c, http.StatusOK, gin.H{"items": []gin.H{}, "total": 0})
+		if q.Count(&total).Error != nil || q.Order("ts desc").Limit(limit).Offset(offset).Find(&evs).Error != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to list events")
 			return
 		}
 		items := make([]gin.H, 0, len(evs))
@@ -71,7 +66,6 @@ func AdminListEvents(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusInternalServerError, "ENCODE", err.Error())
 			return
 		}
-		cachePut(db, key, body)
 		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 	}
 }

@@ -115,10 +115,12 @@ func findAdminProduct(db *gorm.DB, idOrSlug string) (store.Product, error) {
 func AdminListProducts(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		cacheKey := "aprod:" + c.Request.URL.RawQuery
-		if cached, ok := cacheGet[[]byte](db, cacheKey); ok {
+		cached, gen, ok := cacheGet[[]byte](db, cacheKey)
+		if ok {
 			c.Data(http.StatusOK, "application/json; charset=utf-8", cached)
 			return
 		}
+		dbFail := func() { errJSON(c, http.StatusInternalServerError, "DB", "failed to list products") }
 
 		q := db.Model(&store.Product{})
 		if s := c.Query("q"); s != "" {
@@ -129,12 +131,11 @@ func AdminListProducts(db *gorm.DB) gin.HandlerFunc {
 			q = q.Where("published = ?", pub == "true")
 		}
 		var total int64
-		q.Count(&total)
 		limit, offset := parseLimitOffset(c, 200, 1000)
 
 		var products []store.Product
-		if err := q.Order("created_at desc").Limit(limit).Offset(offset).Find(&products).Error; err != nil {
-			okJSON(c, http.StatusOK, gin.H{"items": []gin.H{}, "total": 0})
+		if q.Count(&total).Error != nil || q.Order("created_at desc").Limit(limit).Offset(offset).Find(&products).Error != nil {
+			dbFail()
 			return
 		}
 
@@ -147,7 +148,10 @@ func AdminListProducts(db *gorm.DB) gin.HandlerFunc {
 		variantToProd := make(map[string]string)
 		if len(productIDs) > 0 {
 			var allVariants []store.Variant
-			db.Where("product_id IN ?", productIDs).Order("sort_order asc, created_at asc").Find(&allVariants)
+			if db.Where("product_id IN ?", productIDs).Order("sort_order asc, created_at asc").Find(&allVariants).Error != nil {
+				dbFail()
+				return
+			}
 			for _, v := range allVariants {
 				variantsByProd[v.ProductID] = append(variantsByProd[v.ProductID], v)
 				allVariantIDs = append(allVariantIDs, v.ID)
@@ -159,8 +163,11 @@ func AdminListProducts(db *gorm.DB) gin.HandlerFunc {
 		latestByProd := make(map[string]store.Release, len(products))
 		if len(allVariantIDs) > 0 {
 			var rels []store.Release
-			db.Select("id, variant_id, version, build, download_count, created_at").
-				Where("variant_id IN ?", allVariantIDs).Order("build desc, created_at desc").Find(&rels)
+			if db.Select("id, variant_id, version, build, download_count, created_at").
+				Where("variant_id IN ?", allVariantIDs).Order("build desc, created_at desc").Find(&rels).Error != nil {
+				dbFail()
+				return
+			}
 			for _, r := range rels {
 				pid := variantToProd[r.VariantID]
 				downloadsByProd[pid] += r.DownloadCount
@@ -193,7 +200,7 @@ func AdminListProducts(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusInternalServerError, "ENCODE", err.Error())
 			return
 		}
-		cachePut(db, cacheKey, body)
+		cachePut(db, cacheKey, gen, body)
 		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 	}
 }

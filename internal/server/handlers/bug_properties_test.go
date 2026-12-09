@@ -583,3 +583,48 @@ func TestPropertyHandlersContractsAndConcurrency(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// Regression: analytics events must not flush cached pages, real data writes
+// must, and a read that raced with a write must not cache the pre-write state.
+func TestCacheScopedInvalidationAndRaceGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := openPropDB(t)
+	p := store.Product{ID: "prd_cache", Slug: "cache", Name: "Cache", Published: true}
+	v := store.Variant{ID: "var_cache", ProductID: p.ID, Platform: "android", Published: true}
+	for _, rec := range []any{&p, &v} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	r := gin.New()
+	r.GET("/api/products/:productID", ProductDetailJSON(db, config.Default()))
+	r.POST("/events", PostEvent(db))
+	key := "prod:cache\x00http://example.com\x00http://example.com"
+	cached := func() bool { _, _, ok := cacheGet[[]byte](db, key); return ok }
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.com/api/products/cache", nil))
+	if w.Code != http.StatusOK || !cached() {
+		t.Fatalf("first read: status=%d cached=%v", w.Code, cached())
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/events", strings.NewReader(`{"type":"click","variant_id":"var_cache"}`)))
+	if w.Code != http.StatusCreated || !cached() {
+		t.Fatalf("event write: status=%d cached=%v (events must not flush the cache)", w.Code, cached())
+	}
+	if err := db.Model(&store.Product{}).Where("id = ?", p.ID).Update("name", "Renamed").Error; err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if cached() {
+		t.Fatal("product update did not invalidate the cache")
+	}
+
+	_, gen, _ := cacheGet[[]byte](db, key)
+	if err := db.Model(&store.Product{}).Where("id = ?", p.ID).Update("published", false).Error; err != nil {
+		t.Fatalf("unpublish: %v", err)
+	}
+	cachePut(db, key, gen, []byte("stale"))
+	if cached() {
+		t.Fatal("cachePut stored a value computed before a concurrent write")
+	}
+}

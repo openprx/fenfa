@@ -101,7 +101,8 @@ func UDIDStatus(db *gorm.DB) gin.HandlerFunc {
 
 func loadCachedElig(db *gorm.DB, variantID, releaseID string) (cachedElig, error) {
 	key := "elig:" + variantID + "\x00" + releaseID
-	if ce, ok := cacheGet[cachedElig](db, key); ok {
+	ce, gen, ok := cacheGet[cachedElig](db, key)
+	if ok {
 		return ce, nil
 	}
 	var p store.ProvisioningProfile
@@ -116,9 +117,9 @@ func loadCachedElig(db *gorm.DB, variantID, releaseID string) (cachedElig, error
 	if err != nil {
 		return cachedElig{}, err
 	}
-	ce := cachedElig{
+	ce = cachedElig{
 		found: true, allDevices: p.ProvisionsAllDevices, udids: make(map[string]struct{}),
-		expired: (!p.ExpirationDate.IsZero() && !time.Now().Before(p.ExpirationDate)) || (p.ProfileType == "app-store" && p.ProvisionedDevices == ""),
+		expiresAt: p.ExpirationDate, storeOnly: p.ProfileType == "app-store" && p.ProvisionedDevices == "",
 	}
 	if p.ProvisionedDevices != "" {
 		var devs []string
@@ -128,7 +129,7 @@ func loadCachedElig(db *gorm.DB, variantID, releaseID string) (cachedElig, error
 			}
 		}
 	}
-	cachePut(db, key, ce)
+	cachePut(db, key, gen, ce)
 	return ce, nil
 }
 
@@ -140,7 +141,7 @@ func releaseEligibility(db *gorm.DB, variantID, releaseID, deviceID string) (str
 	if err != nil || !ce.found {
 		return "unknown", err
 	}
-	if ce.expired {
+	if ce.storeOnly || (!ce.expiresAt.IsZero() && !time.Now().Before(ce.expiresAt)) {
 		return "unavailable", nil
 	}
 	if ce.allDevices {
