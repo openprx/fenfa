@@ -9,7 +9,6 @@ import (
 	"github.com/openprx/fenfa/internal/client"
 )
 
-// ArtifactSpec describes a build artifact to upload and its inferred or explicit target variant metadata.
 type ArtifactSpec struct {
 	FilePath      string `json:"file_path"`
 	FileName      string `json:"file_name"`
@@ -27,27 +26,6 @@ type ArtifactSpec struct {
 	DetectedBy    string `json:"detected_by,omitempty"`
 }
 
-var (
-	semverPattern = regexp.MustCompile(`(?i)(?:^|[-_v\s])(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|canary|dev|nightly|pre|preview|snapshot)(?:[.-]?\d+)?)?)`)
-	shortVerRegex = regexp.MustCompile(`(?i)(?:^|[-_v\s])(\d+\.\d+)(?:[-_.\s]|$)`)
-)
-
-// SupportedExtensions lists all installer extensions accepted by Fenfa.
-var SupportedExtensions = []string{
-	".tar.gz",
-	".appimage",
-	".ipa",
-	".apk",
-	".dmg",
-	".pkg",
-	".exe",
-	".msi",
-	".deb",
-	".rpm",
-	".zip",
-}
-
-// ArtifactDetectionRule describes how a supported file extension maps to platform and installer type.
 type ArtifactDetectionRule struct {
 	Extension            string `json:"extension"`
 	DefaultPlatform      string `json:"default_platform,omitempty"`
@@ -56,23 +34,45 @@ type ArtifactDetectionRule struct {
 	DefaultArch          string `json:"default_arch,omitempty"`
 }
 
-// ArtifactDetectionRules returns the typed detection rules derived from SupportedExtensions and DetectArtifact.
+var (
+	semverPattern       = regexp.MustCompile(`(?i)(?:^|[-_v\s])(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|canary|dev|nightly|pre|preview|snapshot)(?:[.-]?\d+)?)?)`)
+	shortVerRegex       = regexp.MustCompile(`(?i)(?:^|[-_v\s])(\d+\.\d+)(?:[-_.\s]|$)`)
+	SupportedExtensions = []string{".tar.gz", ".appimage", ".ipa", ".apk", ".dmg", ".pkg", ".exe", ".msi", ".deb", ".rpm", ".zip"}
+	extRules            = map[string]ArtifactDetectionRule{
+		".tar.gz":   {Extension: ".tar.gz", DefaultPlatform: "linux", PlatformFromFilename: true, InstallerType: "tar.gz"},
+		".appimage": {Extension: ".appimage", DefaultPlatform: "linux", InstallerType: "appimage"},
+		".ipa":      {Extension: ".ipa", DefaultPlatform: "ios", InstallerType: "ipa", DefaultArch: "arm64"},
+		".apk":      {Extension: ".apk", DefaultPlatform: "android", InstallerType: "apk", DefaultArch: "arm64"},
+		".dmg":      {Extension: ".dmg", DefaultPlatform: "macos", InstallerType: "dmg"},
+		".pkg":      {Extension: ".pkg", DefaultPlatform: "macos", InstallerType: "pkg"},
+		".exe":      {Extension: ".exe", DefaultPlatform: "windows", InstallerType: "exe"},
+		".msi":      {Extension: ".msi", DefaultPlatform: "windows", InstallerType: "msi"},
+		".deb":      {Extension: ".deb", DefaultPlatform: "linux", InstallerType: "deb"},
+		".rpm":      {Extension: ".rpm", DefaultPlatform: "linux", InstallerType: "rpm"},
+		".zip":      {Extension: ".zip", PlatformFromFilename: true, InstallerType: "zip"},
+	}
+	platformAliases = map[string]string{
+		"ios": "ios", "iphone": "ios", "ipad": "ios", "iphoneos": "ios",
+		"android": "android", "apk": "android", "macos": "macos", "mac": "macos", "darwin": "macos", "osx": "macos",
+		"windows": "windows", "win": "windows", "win32": "windows", "win64": "windows", "linux": "linux",
+	}
+	archAliases = map[string]string{
+		"arm64": "arm64", "aarch64": "arm64", "apple-silicon": "arm64", "apple_silicon": "arm64", "silicon": "arm64",
+		"x86_64": "x86_64", "x64": "x86_64", "amd64": "x86_64", "intel": "x86_64", "win64": "x86_64",
+		"universal": "universal", "fat": "universal", "all": "universal",
+		"x86": "x86", "ia32": "x86", "i386": "x86", "386": "x86", "win32": "x86",
+		"armv7": "armv7", "armhf": "armv7",
+	}
+)
+
 func ArtifactDetectionRules() []ArtifactDetectionRule {
 	rules := make([]ArtifactDetectionRule, 0, len(SupportedExtensions))
 	for _, ext := range SupportedExtensions {
-		sample := DetectArtifact("app" + ext)
-		rules = append(rules, ArtifactDetectionRule{
-			Extension:            ext,
-			DefaultPlatform:      sample.Platform,
-			PlatformFromFilename: ext == ".tar.gz" || ext == ".zip",
-			InstallerType:        sample.InstallerType,
-			DefaultArch:          sample.Arch,
-		})
+		rules = append(rules, extRules[ext])
 	}
 	return rules
 }
 
-// DetectFileExt matches Fenfa server's extension detection rules.
 func DetectFileExt(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	for _, ext := range SupportedExtensions {
@@ -83,114 +83,105 @@ func DetectFileExt(name string) string {
 	return strings.ToLower(filepath.Ext(lower))
 }
 
-// IsSupportedInstallerFile returns true if the filename has an extension Fenfa accepts.
-func IsSupportedInstallerFile(name string) bool {
-	ext := DetectFileExt(name)
-	for _, candidate := range SupportedExtensions {
-		if ext == candidate {
-			return true
+func IsSupportedInstallerFile(name string) bool { _, ok := extRules[DetectFileExt(name)]; return ok }
+
+func normalizeTokenHaystack(lower string) string {
+	b := make([]byte, len(lower)+2)
+	b[0], b[len(b)-1] = '_', '_'
+	for i := 0; i < len(lower); i++ {
+		if c := lower[i]; c == '-' || c == '.' || c == ' ' || c == '/' {
+			b[i+1] = '_'
+		} else {
+			b[i+1] = c
 		}
 	}
-	return false
+	return string(b)
 }
 
-// DetectArtifact infers platform, arch, installer type, and best-effort version from a file path.
+func matchTokenTable(padded string, groups []struct {
+	val    string
+	tokens []string
+}) string {
+	for _, g := range groups {
+		for _, tok := range g.tokens {
+			if strings.Contains(padded, tok) {
+				return g.val
+			}
+		}
+	}
+	return ""
+}
+
+var (
+	platformTokens = []struct {
+		val    string
+		tokens []string
+	}{
+		{"macos", []string{"_macos_", "_darwin_", "_osx_", "_mac_"}},
+		{"windows", []string{"_windows_", "_win64_", "_win32_", "_win_"}},
+		{"linux", []string{"_linux_", "_ubuntu_", "_debian_", "_fedora_"}},
+		{"ios", []string{"_ios_", "_iphone_", "_ipad_"}},
+		{"android", []string{"_android_"}},
+	}
+	archTokens = []struct {
+		val    string
+		tokens []string
+	}{
+		{"universal", []string{"_universal_"}},
+		{"arm64", []string{"_arm64_", "_aarch64_", "_apple_silicon_", "_applesilicon_", "_arm64_v8a_"}},
+		{"x86_64", []string{"_x86_64_", "_amd64_", "_x64_", "_intel_", "_win64_"}},
+		{"armv7", []string{"_armeabi_v7a_", "_armv7_", "_armhf_"}},
+		{"x86", []string{"_ia32_", "_i386_", "_win32_", "_x86_"}},
+	}
+)
+
 func DetectArtifact(filePath string) ArtifactSpec {
 	base := filepath.Base(filePath)
-	lower := strings.ToLower(base)
 	ext := DetectFileExt(base)
-
-	spec := ArtifactSpec{
-		FilePath:   filePath,
-		FileName:   base,
-		DetectedBy: "filename",
-	}
-
-	switch ext {
-	case ".ipa":
-		spec.Platform = "ios"
-		spec.InstallerType = "ipa"
-		spec.Arch = "arm64"
-	case ".apk":
-		spec.Platform = "android"
-		spec.InstallerType = "apk"
-		spec.Arch = detectArchFromName(lower)
-		if spec.Arch == "" {
-			spec.Arch = "arm64"
+	spec := ArtifactSpec{FilePath: filePath, FileName: base, DetectedBy: "filename"}
+	if rule, ok := extRules[ext]; ok {
+		spec.InstallerType = rule.InstallerType
+		padded := normalizeTokenHaystack(strings.ToLower(base))
+		if rule.PlatformFromFilename {
+			spec.Platform = matchTokenTable(padded, platformTokens)
 		}
-	case ".dmg":
-		spec.Platform = "macos"
-		spec.InstallerType = "dmg"
-		spec.Arch = detectArchFromName(lower)
-	case ".pkg":
-		spec.Platform = "macos"
-		spec.InstallerType = "pkg"
-		spec.Arch = detectArchFromName(lower)
-	case ".exe":
-		spec.Platform = "windows"
-		spec.InstallerType = "exe"
-		spec.Arch = detectArchFromName(lower)
-	case ".msi":
-		spec.Platform = "windows"
-		spec.InstallerType = "msi"
-		spec.Arch = detectArchFromName(lower)
-	case ".appimage":
-		spec.Platform = "linux"
-		spec.InstallerType = "appimage"
-		spec.Arch = detectArchFromName(lower)
-	case ".deb":
-		spec.Platform = "linux"
-		spec.InstallerType = "deb"
-		spec.Arch = detectArchFromName(lower)
-	case ".rpm":
-		spec.Platform = "linux"
-		spec.InstallerType = "rpm"
-		spec.Arch = detectArchFromName(lower)
-	case ".tar.gz":
-		spec.Platform = detectPlatformFromName(lower)
 		if spec.Platform == "" {
-			spec.Platform = "linux"
+			spec.Platform = rule.DefaultPlatform
 		}
-		spec.InstallerType = "tar.gz"
-		spec.Arch = detectArchFromName(lower)
-	case ".zip":
-		spec.Platform = detectPlatformFromName(lower)
-		spec.InstallerType = "zip"
-		spec.Arch = detectArchFromName(lower)
+		if ext == ".ipa" {
+			spec.Arch = "arm64"
+		} else if spec.Arch = matchTokenTable(padded, archTokens); spec.Arch == "" {
+			spec.Arch = rule.DefaultArch
+		}
 	}
-
-	if v := detectVersionFromName(strings.TrimSuffix(base, ext)); v != "" {
-		spec.Version = v
+	stem := base
+	if len(base) > len(ext) && strings.EqualFold(base[len(base)-len(ext):], ext) {
+		stem = base[:len(base)-len(ext)]
 	}
-
+	if m := semverPattern.FindStringSubmatch(stem); len(m) > 1 {
+		spec.Version = m[1]
+	} else if m := shortVerRegex.FindStringSubmatch(stem); len(m) > 1 {
+		spec.Version = m[1]
+	}
 	return spec
 }
 
-// ParseArtifactFlag parses explicit artifact overrides in the format:
-//
-//	platform[:arch[:installer_type]]=path
-//
-// or bare path (delegating to DetectArtifact).
 func ParseArtifactFlag(raw string) (ArtifactSpec, error) {
 	eq := strings.Index(raw, "=")
-	if eq <= 0 {
+	if eq <= 0 || strings.ContainsAny(raw[:eq], `/\`) {
 		return DetectArtifact(raw), nil
 	}
-	lhs := strings.TrimSpace(raw[:eq])
-	path := strings.TrimSpace(raw[eq+1:])
+	lhs, path := strings.TrimSpace(raw[:eq]), strings.TrimSpace(raw[eq+1:])
 	if path == "" {
 		return ArtifactSpec{}, &UsageError{Code: "INVALID_ARTIFACT", Message: fmt.Sprintf("missing file path in --artifact %q", raw)}
 	}
 	spec := DetectArtifact(path)
 	spec.DetectedBy = "explicit"
-
 	parts := strings.Split(lhs, ":")
 	if len(parts) > 3 {
-		return ArtifactSpec{}, &UsageError{Code: "INVALID_ARTIFACT", Message: fmt.Sprintf("invalid artifact spec %q (expected platform[:arch[:installer_type]]=path)", raw)}
+		return ArtifactSpec{}, &UsageError{Code: "INVALID_ARTIFACT", Message: fmt.Sprintf("invalid artifact spec %q", raw)}
 	}
-	if p := NormalizePlatform(parts[0]); p != "" {
-		spec.Platform = p
-	} else {
+	if spec.Platform = NormalizePlatform(parts[0]); spec.Platform == "" {
 		return ArtifactSpec{}, &UsageError{Code: "INVALID_PLATFORM", Message: fmt.Sprintf("unsupported platform %q in --artifact %q", parts[0], raw)}
 	}
 	if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
@@ -202,188 +193,67 @@ func ParseArtifactFlag(raw string) (ArtifactSpec, error) {
 	return spec, nil
 }
 
-// NormalizePlatform maps common aliases to Fenfa's canonical platform names.
 func NormalizePlatform(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "ios", "iphone", "ipad", "iphoneos":
-		return "ios"
-	case "android", "apk":
-		return "android"
-	case "macos", "mac", "darwin", "osx":
-		return "macos"
-	case "windows", "win", "win32", "win64":
-		return "windows"
-	case "linux":
-		return "linux"
-	default:
-		return ""
-	}
+	return platformAliases[strings.ToLower(strings.TrimSpace(raw))]
 }
 
-// NormalizeArch maps common architecture aliases to canonical names.
 func NormalizeArch(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "":
-		return ""
-	case "arm64", "aarch64", "apple-silicon", "apple_silicon", "silicon":
-		return "arm64"
-	case "x86_64", "x64", "amd64", "intel", "win64":
-		return "x86_64"
-	case "universal", "fat", "all":
-		return "universal"
-	case "x86", "ia32", "i386", "386", "win32":
-		return "x86"
-	case "armv7", "armhf":
-		return "armv7"
-	default:
-		return strings.ToLower(strings.TrimSpace(raw))
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if v, ok := archAliases[s]; ok {
+		return v
 	}
+	return s
 }
 
-func detectPlatformFromName(lower string) string {
-	switch {
-	case containsToken(lower, "macos", "darwin", "osx", "mac"):
-		return "macos"
-	case containsToken(lower, "windows", "win64", "win32", "win"):
-		return "windows"
-	case containsToken(lower, "linux", "ubuntu", "debian", "fedora"):
-		return "linux"
-	case containsToken(lower, "ios", "iphone", "ipad"):
-		return "ios"
-	case containsToken(lower, "android"):
-		return "android"
-	default:
-		return ""
-	}
-}
-
-func detectArchFromName(lower string) string {
-	switch {
-	case containsToken(lower, "universal"):
-		return "universal"
-	case containsToken(lower, "arm64", "aarch64", "apple-silicon", "applesilicon", "arm64-v8a"):
-		return "arm64"
-	case containsToken(lower, "x86_64", "amd64", "x64", "intel", "win64"):
-		return "x86_64"
-	case containsToken(lower, "armeabi-v7a", "armv7", "armhf"):
-		return "armv7"
-	case containsToken(lower, "ia32", "i386", "win32", "x86"):
-		return "x86"
-	default:
-		return ""
-	}
-}
-
-func detectVersionFromName(name string) string {
-	if m := semverPattern.FindStringSubmatch(name); len(m) > 1 {
-		return m[1]
-	}
-	if m := shortVerRegex.FindStringSubmatch(name); len(m) > 1 {
-		return m[1]
-	}
-	return ""
-}
-
-func containsToken(haystack string, tokens ...string) bool {
-	padded := "_" + strings.NewReplacer("-", "_", ".", "_", " ", "_", "/", "_").Replace(haystack) + "_"
-	for _, tok := range tokens {
-		norm := strings.NewReplacer("-", "_", ".", "_").Replace(tok)
-		if strings.Contains(padded, "_"+norm+"_") {
-			return true
-		}
-	}
-	return false
-}
-
-// MatchVariant finds the best existing variant for an artifact spec.
 func MatchVariant(variants []client.Variant, spec ArtifactSpec) *client.Variant {
-	wantPlatform := NormalizePlatform(spec.Platform)
-	wantArch := NormalizeArch(spec.Arch)
-	wantInstaller := strings.ToLower(strings.TrimSpace(spec.InstallerType))
-
+	wantPlat, wantArch, wantInst := NormalizePlatform(spec.Platform), NormalizeArch(spec.Arch), strings.ToLower(strings.TrimSpace(spec.InstallerType))
 	var best *client.Variant
 	bestScore := -1
-
 	for i := range variants {
 		v := &variants[i]
-		if NormalizePlatform(v.Platform) != wantPlatform {
+		vArch, vInst := NormalizeArch(v.Arch), strings.ToLower(strings.TrimSpace(v.InstallerType))
+		if NormalizePlatform(v.Platform) != wantPlat ||
+			(wantArch != "" && vArch != "" && wantArch != vArch) ||
+			(wantInst != "" && vInst != "" && wantInst != vInst && wantPlat != "ios" && wantPlat != "android") {
 			continue
 		}
-		vArch := NormalizeArch(v.Arch)
-		vInst := strings.ToLower(strings.TrimSpace(v.InstallerType))
-
-		// Reject explicit conflicts
-		if wantArch != "" && vArch != "" && wantArch != vArch {
-			continue
-		}
-		if wantInstaller != "" && vInst != "" && wantInstaller != vInst {
-			// On iOS/Android, installer_type is always ipa/apk; on desktop, .dmg vs .pkg or .deb vs .appimage are distinct variants.
-			if wantPlatform != "ios" && wantPlatform != "android" {
-				continue
-			}
-		}
-
 		score := 1
 		if wantArch != "" && vArch == wantArch {
 			score += 4
 		} else if wantArch == "" && vArch == "" {
 			score += 2
 		}
-		if wantInstaller != "" && vInst == wantInstaller {
+		if wantInst != "" && vInst == wantInst {
 			score += 2
-		} else if wantInstaller == "" && vInst == "" {
+		} else if wantInst == "" && vInst == "" {
 			score += 1
 		}
-
 		if score > bestScore {
-			bestScore = score
-			best = v
+			bestScore, best = score, v
 		}
 	}
 	return best
 }
 
-// DefaultVariantDisplayName produces a clean human-friendly label for auto-created variants.
 func DefaultVariantDisplayName(productName string, spec ArtifactSpec) string {
-	var parts []string
-	switch spec.Platform {
-	case "ios":
-		parts = append(parts, "iOS")
-	case "android":
-		parts = append(parts, "Android")
-	case "macos":
-		parts = append(parts, "macOS")
-	case "windows":
-		parts = append(parts, "Windows")
-	case "linux":
-		parts = append(parts, "Linux")
-	default:
-		parts = append(parts, spec.Platform)
-	}
-	switch spec.Arch {
-	case "arm64":
-		if spec.Platform == "macos" {
-			parts = append(parts, "Apple Silicon")
-		} else if spec.Platform != "ios" {
-			parts = append(parts, "ARM64")
-		}
-	case "x86_64":
-		if spec.Platform == "macos" {
-			parts = append(parts, "Intel")
-		} else {
-			parts = append(parts, "x64")
-		}
-	case "universal":
+	platNames := map[string]string{"ios": "iOS", "android": "Android", "macos": "macOS", "windows": "Windows", "linux": "Linux"}
+	parts := []string{firstNonEmpty(platNames[spec.Platform], spec.Platform)}
+	switch {
+	case spec.Arch == "arm64" && spec.Platform == "macos":
+		parts = append(parts, "Apple Silicon")
+	case spec.Arch == "arm64" && spec.Platform != "ios":
+		parts = append(parts, "ARM64")
+	case spec.Arch == "x86_64" && spec.Platform == "macos":
+		parts = append(parts, "Intel")
+	case spec.Arch == "x86_64":
+		parts = append(parts, "x64")
+	case spec.Arch == "universal":
 		parts = append(parts, "Universal")
-	case "x86":
+	case spec.Arch == "x86":
 		parts = append(parts, "x86")
 	}
 	if spec.InstallerType != "" && spec.Platform == "linux" {
 		parts = append(parts, strings.ToUpper(spec.InstallerType))
 	}
-	label := strings.Join(parts, " ")
-	if productName != "" {
-		return productName + " " + label
-	}
-	return label
+	return strings.TrimSpace(productName + " " + strings.Join(parts, " "))
 }

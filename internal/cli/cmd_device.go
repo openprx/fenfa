@@ -12,149 +12,73 @@ import (
 )
 
 func (a *App) runDevice(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		a.printDeviceHelp()
-		return nil
-	}
-	sub := args[0]
-	rest := args[1:]
-	switch sub {
-	case "list", "ls":
-		return a.runDeviceList(ctx, rest)
-	case "register":
-		return a.runDeviceRegister(ctx, rest)
-	case "apple-status":
-		return a.runDeviceAppleStatus(ctx)
-	case "apple-list":
-		return a.runDeviceAppleList(ctx)
-	case "export":
-		return a.runDeviceExport(ctx, rest)
-	default:
-		if a.Global.Help {
-			a.printDeviceHelp()
-			return nil
-		}
-		return &UsageError{Code: "UNKNOWN_SUBCOMMAND", Message: fmt.Sprintf("unknown device subcommand %q", sub)}
-	}
-}
-
-func (a *App) printDeviceHelp() {
-	fmt.Fprint(a.Stdout, `Usage: fenfa device <subcommand> [flags]
-
-Manage bound iOS UDID devices and Apple Developer Portal registration.
-
-Subcommands:
-  list           List bound iOS devices (--variant, --q, --from, --to, --limit, --offset)
-  register       Register one, multiple, or --all-unregistered devices to Apple Developer Portal
-  apple-status   Check Apple Developer API configuration & connectivity
-  apple-list     List devices registered in Apple Developer Portal
-  export         Export iOS devices as CSV (--out <file>, --variant, --from, --to)
-`)
+	return a.dispatch(args, "device", "fenfa device <list|register|apple-status|apple-list|export> [flags]", map[string]func([]string) error{
+		"list":         func(r []string) error { return a.runDeviceList(ctx, r) },
+		"ls":           func(r []string) error { return a.runDeviceList(ctx, r) },
+		"register":     func(r []string) error { return a.runDeviceRegister(ctx, r) },
+		"apple-status": func([]string) error { return a.runDeviceAppleStatus(ctx) },
+		"apple-list":   func([]string) error { return a.runDeviceAppleList(ctx) },
+		"export":       func(r []string) error { return a.runDeviceExport(ctx, r) },
+	})
 }
 
 func (a *App) runDeviceList(ctx context.Context, args []string) error {
 	if a.Global.Help {
-		fmt.Fprint(a.Stdout, `Usage: fenfa device list [flags]
-
-Flags:
-  --variant <id>     Filter by iOS variant ID
-  --q <query>        Search UDID, device name, model, or OS version
-  --from <YYYY-MM-DD>
-  --to <YYYY-MM-DD>
-  --unregistered     Only show devices not yet registered to Apple
-  --limit <n>        Max rows (default: 100)
-  --offset <n>       Pagination offset
-`)
+		fmt.Fprintln(a.Stdout, "Usage: fenfa device list [--variant <id>] [--q <q>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--unregistered] [--limit <n>] [--offset <n>]")
 		return nil
 	}
 	fs := flag.NewFlagSet("device list", flag.ContinueOnError)
-	variantID := fs.String("variant", "", "variant ID")
-	query := fs.String("q", "", "search query")
-	from := fs.String("from", "", "from date")
-	to := fs.String("to", "", "to date")
-	onlyUnreg := fs.Bool("unregistered", false, "only unregistered devices")
-	limit := fs.Int("limit", 100, "limit")
-	offset := fs.Int("offset", 0, "offset")
+	variantID, query, from, to := fs.String("variant", "", ""), fs.String("q", "", ""), fs.String("from", "", ""), fs.String("to", "", "")
+	onlyUnreg, limit, offset := fs.Bool("unregistered", false, ""), fs.Int("limit", 100, ""), fs.Int("offset", 0, "")
 	if _, err := parseFlagsInterspersed(fs, args); err != nil {
 		return err
 	}
-
 	c, _, err := a.newClient(true)
 	if err != nil {
 		return err
 	}
-	data, err := c.ListDevices(ctx, client.ListDevicesOptions{
-		VariantID: *variantID,
-		Query:     *query,
-		From:      *from,
-		To:        *to,
-		Limit:     *limit,
-		Offset:    *offset,
-	})
+	data, err := c.ListDevices(ctx, client.ListDevicesOptions{VariantID: *variantID, Query: *query, From: *from, To: *to, Limit: *limit, Offset: *offset})
 	if err != nil {
 		return err
 	}
 	if *onlyUnreg {
-		filtered := make([]client.IOSDevice, 0, len(data.Items))
+		var f []client.IOSDevice
 		for _, d := range data.Items {
 			if !d.AppleRegistered {
-				filtered = append(filtered, d)
+				f = append(f, d)
 			}
 		}
-		data.Items = filtered
-		data.Total = int64(len(filtered))
+		data.Items, data.Total = f, int64(len(f))
 	}
-
-	if a.Global.JSON {
-		a.writeJSON(data)
-		return nil
-	}
-	if len(data.Items) == 0 {
-		fmt.Fprintln(a.Stdout, "No iOS devices found.")
-		return nil
-	}
-	tw := a.newTabWriter()
-	fmt.Fprintln(tw, "ID\tUDID\tNAME\tMODEL\tOS\tAPPLE")
+	rows := make([][]any, 0, len(data.Items))
 	for _, d := range data.Items {
-		appleState := "pending"
+		st := "pending"
 		if d.AppleRegistered {
-			appleState = "registered"
+			st = "registered"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			d.ID, d.UDID, valueOrDash(d.DeviceName), valueOrDash(d.Model), valueOrDash(d.OSVersion), appleState)
+		rows = append(rows, []any{d.ID, d.UDID, valueOrDash(d.DeviceName), valueOrDash(d.Model), valueOrDash(d.OSVersion), st})
 	}
-	_ = tw.Flush()
-	return nil
+	return a.emitTable(data, "No iOS devices found.", "ID\tUDID\tNAME\tMODEL\tOS\tAPPLE", rows, "%s\t%s\t%s\t%s\t%s\t%s")
 }
 
 func (a *App) runDeviceRegister(ctx context.Context, args []string) error {
 	if a.Global.Help {
-		fmt.Fprint(a.Stdout, `Usage: fenfa device register [device-ids...] [--all-unregistered] [--variant <id>]
-
-Register one or more iOS devices with Apple Developer Portal.
-Pass explicit device IDs or --all-unregistered to batch-register all pending devices.
-`)
+		fmt.Fprintln(a.Stdout, "Usage: fenfa device register [device-ids...] [--all-unregistered] [--variant <id>]")
 		return nil
 	}
 	fs := flag.NewFlagSet("device register", flag.ContinueOnError)
-	allUnreg := fs.Bool("all-unregistered", false, "register all unregistered devices")
-	variantID := fs.String("variant", "", "limit --all-unregistered to a specific iOS variant")
+	allUnreg, variantID := fs.Bool("all-unregistered", false, ""), fs.String("variant", "", "")
 	pos, err := parseFlagsInterspersed(fs, args)
 	if err != nil {
 		return err
 	}
-
 	c, _, err := a.newClient(true)
 	if err != nil {
 		return err
 	}
-
 	ids := append([]string(nil), pos...)
 	if *allUnreg {
-		list, err := c.ListDevices(ctx, client.ListDevicesOptions{
-			VariantID: *variantID,
-			Limit:     1000,
-		})
+		list, err := c.ListDevices(ctx, client.ListDevicesOptions{VariantID: *variantID, Limit: 1000})
 		if err != nil {
 			return err
 		}
@@ -164,54 +88,35 @@ Pass explicit device IDs or --all-unregistered to batch-register all pending dev
 			}
 		}
 		if len(ids) == 0 {
-			if a.Global.JSON {
-				a.writeJSON(map[string]any{"success_count": 0, "fail_count": 0, "results": []any{}, "message": "no unregistered devices"})
-				return nil
-			}
-			fmt.Fprintln(a.Stdout, "No unregistered devices found.")
-			return nil
+			return a.emit(map[string]any{"success_count": 0, "fail_count": 0, "results": []any{}, "message": "no unregistered devices"}, "No unregistered devices found.\n")
 		}
 	}
-
 	if len(ids) == 0 {
 		return &UsageError{Code: "INVALID_ARGS", Message: "provide at least one device ID or --all-unregistered"}
 	}
-
 	if len(ids) == 1 && !*allUnreg {
 		res, err := c.RegisterDevice(ctx, ids[0])
 		if err != nil {
 			return err
 		}
-		if a.Global.JSON {
-			a.writeJSON(res)
-			return nil
-		}
-		fmt.Fprintf(a.Stdout, "Registered device %s: %v\n", ids[0], res["message"])
-		return nil
+		return a.emit(res, "Registered device %s: %v\n", ids[0], res["message"])
 	}
-
 	res, err := c.BatchRegisterDevices(ctx, ids)
 	if err != nil {
 		return err
 	}
-	if a.Global.JSON {
-		a.writeJSON(res)
-	} else {
+	if !a.Global.JSON {
 		fmt.Fprintf(a.Stdout, "Batch register complete: %d succeeded, %d failed\n", res.SuccessCount, res.FailCount)
-		tw := a.newTabWriter()
-		fmt.Fprintln(tw, "STATUS\tDEVICE ID\tAPPLE ID\tDETAIL")
-		for _, item := range res.Results {
-			status := "OK"
-			detail := item.Message
-			if !item.Success {
-				status = "FAIL"
-				detail = item.Error
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", status, item.DeviceID, valueOrDash(item.AppleDeviceID), detail)
-		}
-		_ = tw.Flush()
 	}
-
+	rows := make([][]any, 0, len(res.Results))
+	for _, it := range res.Results {
+		st, det := "OK", it.Message
+		if !it.Success {
+			st, det = "FAIL", it.Error
+		}
+		rows = append(rows, []any{st, it.DeviceID, valueOrDash(it.AppleDeviceID), det})
+	}
+	_ = a.emitTable(res, "", "STATUS\tDEVICE ID\tAPPLE ID\tDETAIL", rows, "%s\t%s\t%s\t%s")
 	if res.FailCount > 0 && res.SuccessCount > 0 {
 		return &PartialError{Code: "PARTIAL_REGISTER", Message: fmt.Sprintf("%d device(s) failed to register", res.FailCount)}
 	}
@@ -223,7 +128,7 @@ Pass explicit device IDs or --all-unregistered to batch-register all pending dev
 
 func (a *App) runDeviceAppleStatus(ctx context.Context) error {
 	if a.Global.Help {
-		fmt.Fprint(a.Stdout, "Usage: fenfa device apple-status\n")
+		fmt.Fprintln(a.Stdout, "Usage: fenfa device apple-status")
 		return nil
 	}
 	c, _, err := a.newClient(true)
@@ -234,17 +139,12 @@ func (a *App) runDeviceAppleStatus(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if a.Global.JSON {
-		a.writeJSON(st)
-		return nil
-	}
-	fmt.Fprintf(a.Stdout, "Configured: %v\nConnected:  %v\nMessage:    %s\n", st.Configured, st.Connected, st.Message)
-	return nil
+	return a.emit(st, "Configured: %v\nConnected:  %v\nMessage:    %s\n", st.Configured, st.Connected, st.Message)
 }
 
 func (a *App) runDeviceAppleList(ctx context.Context) error {
 	if a.Global.Help {
-		fmt.Fprint(a.Stdout, "Usage: fenfa device apple-list\n")
+		fmt.Fprintln(a.Stdout, "Usage: fenfa device apple-list")
 		return nil
 	}
 	c, _, err := a.newClient(true)
@@ -255,48 +155,34 @@ func (a *App) runDeviceAppleList(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if a.Global.JSON {
-		a.writeJSON(map[string]any{"items": devices, "total": len(devices)})
-		return nil
-	}
-	if len(devices) == 0 {
-		fmt.Fprintln(a.Stdout, "No Apple Developer Portal devices found.")
-		return nil
-	}
-	tw := a.newTabWriter()
-	fmt.Fprintln(tw, "ID\tUDID\tNAME\tSTATUS")
+	rows := make([][]any, 0, len(devices))
 	for _, d := range devices {
-		fmt.Fprintf(tw, "%v\t%v\t%v\t%v\n", d["id"], d["udid"], d["name"], d["status"])
+		rows = append(rows, []any{d["id"], d["udid"], d["name"], d["status"]})
 	}
-	_ = tw.Flush()
-	return nil
+	return a.emitTable(map[string]any{"items": devices, "total": len(devices)}, "No Apple Developer Portal devices found.", "ID\tUDID\tNAME\tSTATUS", rows, "%v\t%v\t%v\t%v")
 }
 
 func (a *App) runDeviceExport(ctx context.Context, args []string) error {
 	if a.Global.Help {
-		fmt.Fprint(a.Stdout, `Usage: fenfa device export [--out <file>] [--variant <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
-`)
+		fmt.Fprintln(a.Stdout, "Usage: fenfa device export [--out <file>] [--variant <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD]")
 		return nil
 	}
 	fs := flag.NewFlagSet("device export", flag.ContinueOnError)
-	outPath := fs.String("out", "", "output file path (defaults to stdout)")
-	variantID := fs.String("variant", "", "variant ID")
-	from := fs.String("from", "", "from date")
-	to := fs.String("to", "", "to date")
+	outPath, variantID, from, to := fs.String("out", "", ""), fs.String("variant", "", ""), fs.String("from", "", ""), fs.String("to", "", "")
 	if _, err := parseFlagsInterspersed(fs, args); err != nil {
 		return err
 	}
-	params := url.Values{}
-	if *variantID != "" {
-		params.Set("variant_id", *variantID)
+	return a.exportCSVToTarget(ctx, "devices", nonEmptyParams("variant_id", *variantID, "from", *from, "to", *to), *outPath)
+}
+
+func nonEmptyParams(pairs ...string) url.Values {
+	q := url.Values{}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if pairs[i+1] != "" {
+			q.Set(pairs[i], pairs[i+1])
+		}
 	}
-	if *from != "" {
-		params.Set("from", *from)
-	}
-	if *to != "" {
-		params.Set("to", *to)
-	}
-	return a.exportCSVToTarget(ctx, "devices", params, *outPath)
+	return q
 }
 
 func (a *App) exportCSVToTarget(ctx context.Context, kind string, params url.Values, outPath string) error {
@@ -305,9 +191,8 @@ func (a *App) exportCSVToTarget(ctx context.Context, kind string, params url.Val
 		return err
 	}
 	var dst io.Writer = a.Stdout
-	var f *os.File
 	if outPath != "" {
-		f, err = os.Create(outPath)
+		f, err := os.Create(outPath)
 		if err != nil {
 			return fmt.Errorf("create %s: %w", outPath, err)
 		}
@@ -318,11 +203,54 @@ func (a *App) exportCSVToTarget(ctx context.Context, kind string, params url.Val
 		return err
 	}
 	if outPath != "" {
-		if a.Global.JSON {
-			a.writeJSON(map[string]any{"kind": kind, "path": outPath})
-			return nil
-		}
-		fmt.Fprintf(a.Stdout, "Exported %s CSV to %s\n", kind, outPath)
+		return a.emit(map[string]any{"kind": kind, "path": outPath}, "Exported %s CSV to %s\n", kind, outPath)
 	}
 	return nil
+}
+
+func (a *App) runEvent(ctx context.Context, args []string) error {
+	list := func(r []string) error { return a.runEventList(ctx, r) }
+	return a.dispatch(args, "event", "fenfa event <list|export> [flags]", map[string]func([]string) error{
+		"list": list, "ls": list, "export": func(r []string) error { return a.runEventExport(ctx, r) },
+	})
+}
+
+func (a *App) runEventList(ctx context.Context, args []string) error {
+	if a.Global.Help {
+		fmt.Fprintln(a.Stdout, "Usage: fenfa event list [--type <t>] [--variant <id>] [--release <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit <n>] [--offset <n>]")
+		return nil
+	}
+	fs := flag.NewFlagSet("event list", flag.ContinueOnError)
+	evType, variantID, releaseID := fs.String("type", "", ""), fs.String("variant", "", ""), fs.String("release", "", "")
+	from, to, limit, offset := fs.String("from", "", ""), fs.String("to", "", ""), fs.Int("limit", 100, ""), fs.Int("offset", 0, "")
+	if _, err := parseFlagsInterspersed(fs, args); err != nil {
+		return err
+	}
+	c, _, err := a.newClient(true)
+	if err != nil {
+		return err
+	}
+	data, err := c.ListEvents(ctx, client.ListEventsOptions{Type: *evType, VariantID: *variantID, ReleaseID: *releaseID, From: *from, To: *to, Limit: *limit, Offset: *offset})
+	if err != nil {
+		return err
+	}
+	rows := make([][]any, 0, len(data.Items))
+	for _, ev := range data.Items {
+		rows = append(rows, []any{ev.Ts.Format("2006-01-02 15:04:05"), ev.Type, valueOrDash(ev.VariantID), valueOrDash(ev.ReleaseID), valueOrDash(ev.IP)})
+	}
+	return a.emitTable(data, "No events found.", "TIME\tTYPE\tVARIANT\tRELEASE\tIP", rows, "%s\t%s\t%s\t%s\t%s")
+}
+
+func (a *App) runEventExport(ctx context.Context, args []string) error {
+	if a.Global.Help {
+		fmt.Fprintln(a.Stdout, "Usage: fenfa event export [--kind events|releases|devices] [--out <file>] [--type <t>] [--variant <id>] [--release <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD]")
+		return nil
+	}
+	fs := flag.NewFlagSet("event export", flag.ContinueOnError)
+	kind, outPath := fs.String("kind", "events", ""), fs.String("out", "", "")
+	evType, variantID, releaseID, from, to := fs.String("type", "", ""), fs.String("variant", "", ""), fs.String("release", "", ""), fs.String("from", "", ""), fs.String("to", "", "")
+	if _, err := parseFlagsInterspersed(fs, args); err != nil {
+		return err
+	}
+	return a.exportCSVToTarget(ctx, *kind, nonEmptyParams("type", *evType, "variant_id", *variantID, "release_id", *releaseID, "from", *from, "to", *to), *outPath)
 }

@@ -13,11 +13,11 @@ import (
 type Config struct {
 	Server struct {
 		Port             string   `json:"port"`
-		BaseURL          string   `json:"base_url"`          // Deprecated: use PrimaryDomain instead
-		PrimaryDomain    string   `json:"primary_domain"`    // Primary domain for Apple communication (UDID callback, manifest)
-		SecondaryDomains []string `json:"secondary_domains"` // Secondary domains for distribution
-		Organization     string   `json:"organization"`      // Organization name for mobileconfig
-		BundleIDPrefix   string   `json:"bundle_id_prefix"`  // Bundle ID prefix (e.g., com.yourcompany.fenfa)
+		BaseURL          string   `json:"base_url"`
+		PrimaryDomain    string   `json:"primary_domain"`
+		SecondaryDomains []string `json:"secondary_domains"`
+		Organization     string   `json:"organization"`
+		BundleIDPrefix   string   `json:"bundle_id_prefix"`
 		DataDir          string   `json:"data_dir"`
 		DBPath           string   `json:"db_path"`
 		DevProxyFront    string   `json:"dev_proxy_front"`
@@ -42,23 +42,20 @@ func Default() *Config {
 	return c
 }
 
-// Load reads a named file, or uses config.json when present if path is empty.
 func Load(path string) (*Config, error) {
 	required := path != ""
 	if !required {
 		path = "config.json"
 	}
 	c := Default()
-	b, err := os.ReadFile(path)
-	switch {
-	case err == nil:
+	if b, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(b, &c); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
 		if c == nil {
 			return nil, fmt.Errorf("parse %s: expected a configuration object", path)
 		}
-	case required || !errors.Is(err, os.ErrNotExist):
+	} else if required || !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read server configuration: %w", err)
 	}
 	if c.Server.PrimaryDomain == "" && c.Server.BaseURL != "" {
@@ -88,23 +85,20 @@ func Load(path string) (*Config, error) {
 	return c, nil
 }
 
-// applyEnv overrides config values with environment variables if set.
 func applyEnv(c *Config) error {
-	if v := os.Getenv("FENFA_PORT"); v != "" {
-		c.Server.Port = v
+	for env, dst := range map[string]*string{
+		"FENFA_PORT": &c.Server.Port, "FENFA_DB_PATH": &c.Server.DBPath,
+		"FENFA_SIGNING_DIR": &c.Server.SigningDir, "FENFA_PRIMARY_DOMAIN": &c.Server.PrimaryDomain,
+	} {
+		if v := os.Getenv(env); v != "" {
+			*dst = v
+		}
 	}
 	if v := os.Getenv("FENFA_DATA_DIR"); v != "" {
 		c.Server.DataDir = v
-		c.Server.DBPath = ""
-	}
-	if v := os.Getenv("FENFA_DB_PATH"); v != "" {
-		c.Server.DBPath = v
-	}
-	if v := os.Getenv("FENFA_SIGNING_DIR"); v != "" {
-		c.Server.SigningDir = v
-	}
-	if v := os.Getenv("FENFA_PRIMARY_DOMAIN"); v != "" {
-		c.Server.PrimaryDomain = v
+		if os.Getenv("FENFA_DB_PATH") == "" {
+			c.Server.DBPath = ""
+		}
 	}
 	if v := os.Getenv("FENFA_ADMIN_TOKEN"); v != "" {
 		c.Auth.AdminTokens = []string{v}
@@ -122,7 +116,6 @@ func applyEnv(c *Config) error {
 	return nil
 }
 
-// GetPrimaryDomain returns the primary domain for Apple communication
 func (c *Config) GetPrimaryDomain() string {
 	if c.Server.PrimaryDomain != "" {
 		return c.Server.PrimaryDomain
@@ -133,7 +126,8 @@ func (c *Config) GetPrimaryDomain() string {
 	return "http://localhost:8000"
 }
 
-// GetOrganization returns the organization name for mobileconfig
+func (c *Config) GetSecondaryDomains() []string { return c.Server.SecondaryDomains }
+
 func (c *Config) GetOrganization() string {
 	if c.Server.Organization != "" {
 		return c.Server.Organization
@@ -141,7 +135,6 @@ func (c *Config) GetOrganization() string {
 	return "Fenfa Distribution"
 }
 
-// GetBundleIDPrefix returns the bundle ID prefix for mobileconfig
 func (c *Config) GetBundleIDPrefix() string {
 	if c.Server.BundleIDPrefix != "" {
 		return c.Server.BundleIDPrefix

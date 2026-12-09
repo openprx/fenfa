@@ -12,359 +12,140 @@ import (
 	"github.com/openprx/fenfa/internal/store"
 )
 
-// trimDomainURL removes trailing slashes from a domain URL.
-func trimDomainURL(u string) string {
-	return strings.TrimRight(strings.TrimSpace(u), "/")
-}
+func trimDomainURL(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
 
-// SystemSettingsResponse represents the API response for system settings
 type SystemSettingsResponse struct {
-	PrimaryDomain    string   `json:"primary_domain"`
-	SecondaryDomains []string `json:"secondary_domains"`
-	Organization     string   `json:"organization"`
-	UpdatedAt        string   `json:"updated_at"`
-
-	// Storage configuration
-	StorageType  string `json:"storage_type"`
-	UploadDomain string `json:"upload_domain,omitempty"`
-
-	// S3/R2 configuration (no secrets)
-	S3Configured   bool   `json:"s3_configured"`
-	S3AccessKeySet bool   `json:"s3_access_key_set"`
-	S3Endpoint     string `json:"s3_endpoint,omitempty"`
-	S3Bucket       string `json:"s3_bucket,omitempty"`
-	S3PublicURL    string `json:"s3_public_url,omitempty"`
-
-	// Apple API configuration status (not credentials)
-	AppleConfigured    bool   `json:"apple_configured"`
-	ApplePrivateKeySet bool   `json:"apple_private_key_set"`
-	AppleKeyID         string `json:"apple_key_id,omitempty"` // Only show ID, not full credentials
-	AppleIssuerID      string `json:"apple_issuer_id,omitempty"`
-	AppleTeamID        string `json:"apple_team_id,omitempty"` // Only show ID
+	PrimaryDomain      string   `json:"primary_domain"`
+	SecondaryDomains   []string `json:"secondary_domains"`
+	Organization       string   `json:"organization"`
+	UpdatedAt          string   `json:"updated_at"`
+	StorageType        string   `json:"storage_type"`
+	UploadDomain       string   `json:"upload_domain,omitempty"`
+	S3Configured       bool     `json:"s3_configured"`
+	S3AccessKeySet     bool     `json:"s3_access_key_set"`
+	S3Endpoint         string   `json:"s3_endpoint,omitempty"`
+	S3Bucket           string   `json:"s3_bucket,omitempty"`
+	S3PublicURL        string   `json:"s3_public_url,omitempty"`
+	AppleConfigured    bool     `json:"apple_configured"`
+	ApplePrivateKeySet bool     `json:"apple_private_key_set"`
+	AppleKeyID         string   `json:"apple_key_id,omitempty"`
+	AppleIssuerID      string   `json:"apple_issuer_id,omitempty"`
+	AppleTeamID        string   `json:"apple_team_id,omitempty"`
 }
 
-// SystemSettingsUpdateRequest represents the API request for updating system settings
 type SystemSettingsUpdateRequest struct {
 	PrimaryDomain    string   `json:"primary_domain"`
 	SecondaryDomains []string `json:"secondary_domains"`
 	Organization     string   `json:"organization"`
-
-	// Storage configuration (optional)
-	StorageType  *string `json:"storage_type,omitempty"`
-	UploadDomain *string `json:"upload_domain,omitempty"`
-
-	// S3/R2 configuration (optional)
-	S3Endpoint  *string `json:"s3_endpoint,omitempty"`
-	S3Bucket    *string `json:"s3_bucket,omitempty"`
-	S3AccessKey *string `json:"s3_access_key,omitempty"`
-	S3SecretKey *string `json:"s3_secret_key,omitempty"`
-	S3PublicURL *string `json:"s3_public_url,omitempty"`
-
-	// Apple API credentials (optional)
-	AppleKeyID      string `json:"apple_key_id,omitempty"`
-	AppleIssuerID   string `json:"apple_issuer_id,omitempty"`
-	ApplePrivateKey string `json:"apple_private_key,omitempty"` // PEM format
-	AppleTeamID     string `json:"apple_team_id,omitempty"`
+	StorageType      *string  `json:"storage_type,omitempty"`
+	UploadDomain     *string  `json:"upload_domain,omitempty"`
+	S3Endpoint       *string  `json:"s3_endpoint,omitempty"`
+	S3Bucket         *string  `json:"s3_bucket,omitempty"`
+	S3AccessKey      *string  `json:"s3_access_key,omitempty"`
+	S3SecretKey      *string  `json:"s3_secret_key,omitempty"`
+	S3PublicURL      *string  `json:"s3_public_url,omitempty"`
+	AppleKeyID       string   `json:"apple_key_id,omitempty"`
+	AppleIssuerID    string   `json:"apple_issuer_id,omitempty"`
+	ApplePrivateKey  string   `json:"apple_private_key,omitempty"`
+	AppleTeamID      string   `json:"apple_team_id,omitempty"`
 }
 
-// GetSystemSettings returns the current system settings
-func GetSystemSettings(db *gorm.DB) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		var settings store.SystemSettings
-		if err := db.Where("id = ?", "default").First(&settings).Error; err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"ok": false,
-				"error": gin.H{
-					"code":    "SETTINGS_NOT_FOUND",
-					"message": "System settings not found",
-				},
-			})
-			return
-		}
-
-		// Parse secondary domains from JSON string
-		var secondaryDomains []string
-		if settings.SecondaryDomains != "" {
-			_ = json.Unmarshal([]byte(settings.SecondaryDomains), &secondaryDomains)
-		}
-		if secondaryDomains == nil {
-			secondaryDomains = []string{}
-		}
-
-		// Check if Apple API is configured
-		appleConfigured := settings.AppleKeyID != "" && settings.AppleIssuerID != "" && settings.ApplePrivateKey != ""
-
-		// Check if S3 is configured
-		s3Configured := settings.S3Endpoint != "" && settings.S3Bucket != "" && settings.S3AccessKey != "" && settings.S3SecretKey != ""
-
-		storageType := settings.StorageType
-		if storageType == "" {
-			storageType = "local"
-		}
-
-		response := SystemSettingsResponse{
-			PrimaryDomain:      settings.PrimaryDomain,
-			SecondaryDomains:   secondaryDomains,
-			Organization:       settings.Organization,
-			UpdatedAt:          settings.UpdatedAt.Format(time.RFC3339),
-			StorageType:        storageType,
-			UploadDomain:       settings.UploadDomain,
-			S3Configured:       s3Configured,
-			S3AccessKeySet:     settings.S3AccessKey != "",
-			S3Endpoint:         settings.S3Endpoint,
-			S3Bucket:           settings.S3Bucket,
-			S3PublicURL:        settings.S3PublicURL,
-			AppleConfigured:    appleConfigured,
-			ApplePrivateKeySet: settings.ApplePrivateKey != "",
-			AppleKeyID:         settings.AppleKeyID,
-			AppleIssuerID:      settings.AppleIssuerID,
-			AppleTeamID:        settings.AppleTeamID,
-		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"ok":   true,
-			"data": response,
-		})
+func buildSettingsResponse(s store.SystemSettings) SystemSettingsResponse {
+	sec := []string{}
+	if s.SecondaryDomains != "" {
+		_ = json.Unmarshal([]byte(s.SecondaryDomains), &sec)
+	}
+	if sec == nil {
+		sec = []string{}
+	}
+	return SystemSettingsResponse{
+		PrimaryDomain: s.PrimaryDomain, SecondaryDomains: sec, Organization: s.Organization,
+		UpdatedAt: s.UpdatedAt.Format(time.RFC3339), StorageType: coalesceFirstNonEmpty(s.StorageType, "local"),
+		UploadDomain: s.UploadDomain, S3Configured: s.S3Endpoint != "" && s.S3Bucket != "" && s.S3AccessKey != "" && s.S3SecretKey != "",
+		S3AccessKeySet: s.S3AccessKey != "", S3Endpoint: s.S3Endpoint, S3Bucket: s.S3Bucket, S3PublicURL: s.S3PublicURL,
+		AppleConfigured: s.AppleKeyID != "" && s.AppleIssuerID != "" && s.ApplePrivateKey != "", ApplePrivateKeySet: s.ApplePrivateKey != "",
+		AppleKeyID: s.AppleKeyID, AppleIssuerID: s.AppleIssuerID, AppleTeamID: s.AppleTeamID,
 	}
 }
 
-// UpdateSystemSettings updates the system settings
+func GetSystemSettings(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		s, ok := getCachedSettings(db)
+		if !ok {
+			errJSON(c, http.StatusNotFound, "SETTINGS_NOT_FOUND", "System settings not found")
+			return
+		}
+		okJSON(c, http.StatusOK, buildSettingsResponse(s))
+	}
+}
+
 func UpdateSystemSettings(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req SystemSettingsUpdateRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"ok": false,
-				"error": gin.H{
-					"code":    "INVALID_REQUEST",
-					"message": "Invalid request body",
-				},
-			})
+			errJSON(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 			return
 		}
-
-		// Normalize domain URLs: trim trailing slashes
 		req.PrimaryDomain = trimDomainURL(req.PrimaryDomain)
 		for i, d := range req.SecondaryDomains {
 			req.SecondaryDomains[i] = trimDomainURL(d)
 		}
-		if req.UploadDomain != nil {
-			v := trimDomainURL(*req.UploadDomain)
-			req.UploadDomain = &v
-		}
-		if req.S3PublicURL != nil {
-			v := trimDomainURL(*req.S3PublicURL)
-			req.S3PublicURL = &v
-		}
-
-		// Validate required fields
-		if req.PrimaryDomain == "" {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"ok": false,
-				"error": gin.H{
-					"code":    "INVALID_REQUEST",
-					"message": "Primary domain is required",
-				},
-			})
+		if req.PrimaryDomain == "" || req.Organization == "" {
+			errJSON(c, http.StatusBadRequest, "INVALID_REQUEST", "Primary domain and organization are required")
 			return
 		}
-
-		if req.Organization == "" {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"ok": false,
-				"error": gin.H{
-					"code":    "INVALID_REQUEST",
-					"message": "Organization is required",
-				},
-			})
-			return
-		}
-
-		// Convert secondary domains to JSON string
-		secondaryDomainsJSON := "[]"
-		if req.SecondaryDomains != nil && len(req.SecondaryDomains) > 0 {
+		secJSON := "[]"
+		if len(req.SecondaryDomains) > 0 {
 			if b, err := json.Marshal(req.SecondaryDomains); err == nil {
-				secondaryDomainsJSON = string(b)
+				secJSON = string(b)
 			}
 		}
-
-		// Update or create settings
-		var settings store.SystemSettings
-		err := db.Where("id = ?", "default").First(&settings).Error
-		if err == gorm.ErrRecordNotFound {
-			// Create new settings
-			settings = store.SystemSettings{
-				ID:               "default",
-				PrimaryDomain:    req.PrimaryDomain,
-				SecondaryDomains: secondaryDomainsJSON,
-				Organization:     req.Organization,
-				UpdatedAt:        time.Now(),
-				AppleKeyID:       req.AppleKeyID,
-				AppleIssuerID:    req.AppleIssuerID,
-				ApplePrivateKey:  req.ApplePrivateKey,
-				AppleTeamID:      req.AppleTeamID,
-			}
-			if req.StorageType != nil {
-				settings.StorageType = *req.StorageType
-			}
-			if req.UploadDomain != nil {
-				settings.UploadDomain = *req.UploadDomain
-			}
-			if req.S3Endpoint != nil {
-				settings.S3Endpoint = *req.S3Endpoint
-			}
-			if req.S3Bucket != nil {
-				settings.S3Bucket = *req.S3Bucket
-			}
-			if req.S3AccessKey != nil {
-				settings.S3AccessKey = *req.S3AccessKey
-			}
-			if req.S3SecretKey != nil {
-				settings.S3SecretKey = *req.S3SecretKey
-			}
-			if req.S3PublicURL != nil {
-				settings.S3PublicURL = *req.S3PublicURL
-			}
-			if err := db.Create(&settings).Error; err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"ok": false,
-					"error": gin.H{
-						"code":    "DATABASE_ERROR",
-						"message": "Failed to create settings",
-					},
-				})
-				return
-			}
-		} else if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"ok": false,
-				"error": gin.H{
-					"code":    "DATABASE_ERROR",
-					"message": "Failed to query settings",
-				},
-			})
+		var s store.SystemSettings
+		if err := db.Where("id = ?", "default").First(&s).Error; err != nil && !isMissingRecord(err) {
+			errJSON(c, http.StatusInternalServerError, "DATABASE_ERROR", "Failed to query settings")
 			return
-		} else {
-			// Update existing settings
-			updates := map[string]interface{}{
-				"primary_domain":    req.PrimaryDomain,
-				"secondary_domains": secondaryDomainsJSON,
-				"organization":      req.Organization,
-				"updated_at":        time.Now(),
-			}
-			// Only update storage fields if provided
-			if req.StorageType != nil {
-				updates["storage_type"] = *req.StorageType
-			}
-			if req.UploadDomain != nil {
-				updates["upload_domain"] = *req.UploadDomain
-			}
-			if req.S3Endpoint != nil {
-				updates["s3_endpoint"] = *req.S3Endpoint
-			}
-			if req.S3Bucket != nil {
-				updates["s3_bucket"] = *req.S3Bucket
-			}
-			if req.S3AccessKey != nil {
-				updates["s3_access_key"] = *req.S3AccessKey
-			}
-			if req.S3SecretKey != nil {
-				updates["s3_secret_key"] = *req.S3SecretKey
-			}
-			if req.S3PublicURL != nil {
-				updates["s3_public_url"] = *req.S3PublicURL
-			}
-			// Only update Apple credentials if provided (allow partial updates)
-			if req.AppleKeyID != "" {
-				updates["apple_key_id"] = req.AppleKeyID
-			}
-			if req.AppleIssuerID != "" {
-				updates["apple_issuer_id"] = req.AppleIssuerID
-			}
-			if req.ApplePrivateKey != "" {
-				updates["apple_private_key"] = req.ApplePrivateKey
-			}
-			if req.AppleTeamID != "" {
-				updates["apple_team_id"] = req.AppleTeamID
-			}
-			if err := db.Model(&settings).Updates(updates).Error; err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"ok": false,
-					"error": gin.H{
-						"code":    "DATABASE_ERROR",
-						"message": "Failed to update settings",
-					},
-				})
-				return
+		}
+		s.ID, s.PrimaryDomain, s.SecondaryDomains, s.Organization, s.UpdatedAt = "default", req.PrimaryDomain, secJSON, req.Organization, time.Now()
+		for _, pair := range []struct {
+			src  *string
+			dst  *string
+			trim bool
+		}{
+			{req.StorageType, &s.StorageType, false}, {req.UploadDomain, &s.UploadDomain, true},
+			{req.S3Endpoint, &s.S3Endpoint, false}, {req.S3Bucket, &s.S3Bucket, false},
+			{req.S3AccessKey, &s.S3AccessKey, false}, {req.S3SecretKey, &s.S3SecretKey, false},
+			{req.S3PublicURL, &s.S3PublicURL, true},
+		} {
+			if pair.src != nil {
+				if pair.trim {
+					*pair.dst = trimDomainURL(*pair.src)
+				} else {
+					*pair.dst = *pair.src
+				}
 			}
 		}
-
-		// Re-read settings to get updated values
-		db.Where("id = ?", "default").First(&settings)
-
-		// Return updated settings
-		var updatedSecondaryDomains []string
-		if settings.SecondaryDomains != "" {
-			_ = json.Unmarshal([]byte(settings.SecondaryDomains), &updatedSecondaryDomains)
+		for _, pair := range []struct {
+			src string
+			dst *string
+		}{
+			{req.AppleKeyID, &s.AppleKeyID}, {req.AppleIssuerID, &s.AppleIssuerID},
+			{req.ApplePrivateKey, &s.ApplePrivateKey}, {req.AppleTeamID, &s.AppleTeamID},
+		} {
+			if pair.src != "" {
+				*pair.dst = pair.src
+			}
 		}
-		if updatedSecondaryDomains == nil {
-			updatedSecondaryDomains = []string{}
+		if db.Save(&s).Error != nil {
+			errJSON(c, http.StatusInternalServerError, "DATABASE_ERROR", "Failed to save settings")
+			return
 		}
-
-		// Check if Apple API is configured
-		appleConfigured := settings.AppleKeyID != "" && settings.AppleIssuerID != "" && settings.ApplePrivateKey != ""
-
-		// Check if S3 is configured
-		s3Configured := settings.S3Endpoint != "" && settings.S3Bucket != "" && settings.S3AccessKey != "" && settings.S3SecretKey != ""
-
-		storageType := settings.StorageType
-		if storageType == "" {
-			storageType = "local"
-		}
-
-		response := SystemSettingsResponse{
-			PrimaryDomain:      settings.PrimaryDomain,
-			SecondaryDomains:   updatedSecondaryDomains,
-			Organization:       settings.Organization,
-			UpdatedAt:          settings.UpdatedAt.Format(time.RFC3339),
-			StorageType:        storageType,
-			UploadDomain:       settings.UploadDomain,
-			S3Configured:       s3Configured,
-			S3AccessKeySet:     settings.S3AccessKey != "",
-			S3Endpoint:         settings.S3Endpoint,
-			S3Bucket:           settings.S3Bucket,
-			S3PublicURL:        settings.S3PublicURL,
-			AppleConfigured:    appleConfigured,
-			ApplePrivateKeySet: settings.ApplePrivateKey != "",
-			AppleKeyID:         settings.AppleKeyID,
-			AppleIssuerID:      settings.AppleIssuerID,
-			AppleTeamID:        settings.AppleTeamID,
-		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"ok":   true,
-			"data": response,
-		})
+		okJSON(c, http.StatusOK, buildSettingsResponse(s))
 	}
 }
 
-// GetUploadConfig returns minimal upload configuration for the frontend
 func GetUploadConfig(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var settings store.SystemSettings
-		db.Where("id = ?", "default").First(&settings)
-
-		storageType := settings.StorageType
-		if storageType == "" {
-			storageType = "local"
-		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"ok": true,
-			"data": gin.H{
-				"storage_type":  storageType,
-				"upload_domain": settings.UploadDomain,
-			},
-		})
+		s, _ := getCachedSettings(db)
+		okJSON(c, http.StatusOK, gin.H{"storage_type": coalesceFirstNonEmpty(s.StorageType, "local"), "upload_domain": s.UploadDomain})
 	}
 }

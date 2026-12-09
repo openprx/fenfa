@@ -8,23 +8,19 @@ import (
 type apiEnvelope struct {
 	OK    bool            `json:"ok"`
 	Data  json.RawMessage `json:"data,omitempty"`
-	Error *apiErrorBody   `json:"error,omitempty"`
-}
-
-type apiErrorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Error *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
 }
 
 type HealthData struct {
 	Status string `json:"status"`
 }
-
 type WhoAmIData struct {
 	Scope  string   `json:"scope"`
 	Scopes []string `json:"scopes"`
 }
-
 type UploadConfigData struct {
 	StorageType  string `json:"storage_type"`
 	UploadDomain string `json:"upload_domain,omitempty"`
@@ -59,11 +55,11 @@ type ProvisioningProfile struct {
 	TeamName      string `json:"team_name,omitempty"`
 	ProfileType   string `json:"profile_type,omitempty"`
 	CreationDate  string `json:"creation_date,omitempty"`
-	ExpiryDate    string `json:"expiry_date,omitempty"`
+	ExpiryDate    string `json:"expiration_date,omitempty"`
 	IsExpired     bool   `json:"is_expired,omitempty"`
 	DeviceCount   int    `json:"device_count,omitempty"`
-	AllDevices    bool   `json:"all_devices,omitempty"`
-	BundleIDMatch string `json:"bundle_id_match,omitempty"`
+	AllDevices    bool   `json:"provisions_all_devices,omitempty"`
+	BundleIDMatch string `json:"bundle_id,omitempty"`
 }
 
 type Release struct {
@@ -103,18 +99,13 @@ type ProductDetail struct {
 }
 
 type ProductCreateInput struct {
-	Name        string  `json:"name"`
-	Slug        string  `json:"slug,omitempty"`
-	Description *string `json:"description,omitempty"`
-	Published   *bool   `json:"published,omitempty"`
-}
-
-type ProductUpdateInput struct {
 	Name        string  `json:"name,omitempty"`
 	Slug        string  `json:"slug,omitempty"`
 	Description *string `json:"description,omitempty"`
 	Published   *bool   `json:"published,omitempty"`
 }
+
+type ProductUpdateInput = ProductCreateInput
 
 type VariantInput struct {
 	Platform      string `json:"platform,omitempty"`
@@ -134,15 +125,10 @@ type VariantStatsData struct {
 }
 
 type UploadRequest struct {
-	VariantID  string
-	FilePath   string
-	Version    string
-	Build      int64
-	Channel    string
-	MinOS      string
-	Changelog  string
-	Smart      bool
-	OnProgress func(sent, total int64)
+	VariantID, FilePath, Version, Channel, MinOS, Changelog string
+	Build                                                   int64
+	Smart                                                   bool
+	OnProgress                                              func(sent, total int64)
 }
 
 type UploadResult struct {
@@ -181,18 +167,15 @@ type IOSDevice struct {
 	AppleRegisteredAt *time.Time `json:"apple_registered_at,omitempty"`
 	AppleDeviceID     string     `json:"apple_device_id,omitempty"`
 }
-
 type IOSDeviceListData struct {
 	Items []IOSDevice `json:"items"`
 	Total int64       `json:"total"`
 }
-
 type AppleStatusData struct {
 	Configured bool   `json:"configured"`
 	Connected  bool   `json:"connected"`
 	Message    string `json:"message"`
 }
-
 type BatchRegisterDeviceItem struct {
 	DeviceID      string `json:"device_id"`
 	Success       bool   `json:"success"`
@@ -200,13 +183,11 @@ type BatchRegisterDeviceItem struct {
 	Error         string `json:"error,omitempty"`
 	AppleDeviceID string `json:"apple_device_id,omitempty"`
 }
-
 type BatchRegisterResult struct {
 	SuccessCount int                       `json:"success_count"`
 	FailCount    int                       `json:"fail_count"`
 	Results      []BatchRegisterDeviceItem `json:"results"`
 }
-
 type EventItem struct {
 	Ts        time.Time `json:"ts"`
 	Type      string    `json:"type"`
@@ -217,7 +198,6 @@ type EventItem struct {
 	UA        string    `json:"ua,omitempty"`
 	Extra     string    `json:"extra,omitempty"`
 }
-
 type EventListData struct {
 	Items []EventItem `json:"items"`
 	Total int64       `json:"total"`

@@ -3,15 +3,12 @@ package main
 import (
 	"flag"
 	"fmt"
-	"html/template"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 
 	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/server"
@@ -26,7 +23,6 @@ var (
 
 func main() {
 	args := os.Args[1:]
-	// Existing container configurations may explicitly pass "serve".
 	if len(args) > 0 && args[0] == "serve" {
 		args = args[1:]
 	}
@@ -37,17 +33,17 @@ func main() {
 
 	fs := flag.NewFlagSet("fenfa-server", flag.ExitOnError)
 	var cfgPath string
-	fs.Func("config", "server configuration file (default: config.json if present)", func(path string) error {
-		if path == "" {
+	fs.Func("config", "server configuration file (default: config.json if present)", func(p string) error {
+		if p == "" {
 			return fmt.Errorf("configuration path cannot be empty")
 		}
-		cfgPath = path
+		cfgPath = p
 		return nil
 	})
 	port := fs.String("port", "", "override listen port")
 	dataDir := fs.String("data-dir", "", "override data directory")
 	dbPath := fs.String("db-path", "", "override SQLite database path")
-	fs.Parse(args)
+	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		fs.Usage()
 		os.Exit(2)
@@ -60,8 +56,7 @@ func main() {
 		cfg.Server.Port = *port
 	}
 	if *dataDir != "" {
-		cfg.Server.DataDir = *dataDir
-		cfg.Server.DBPath = ""
+		cfg.Server.DataDir, cfg.Server.DBPath = *dataDir, ""
 	}
 	if *dbPath != "" {
 		cfg.Server.DBPath = *dbPath
@@ -72,8 +67,7 @@ func main() {
 	if cfg.Server.DBPath == "" {
 		cfg.Server.DBPath = filepath.Join(cfg.Server.DataDir, "fenfa.db")
 	}
-
-	db, err := gorm.Open(sqlite.Open(cfg.Server.DBPath), &gorm.Config{})
+	db, err := store.OpenDB(cfg.Server.DBPath)
 	if err != nil {
 		log.Fatalf("open db failed: %v", err)
 	}
@@ -82,19 +76,13 @@ func main() {
 	}
 
 	g := gin.Default()
-	tmpl := template.Must(template.ParseFS(web.Templates(), "*.html"))
-	g.SetHTMLTemplate(tmpl)
-
 	g.StaticFS("/static/front", http.FS(web.Front()))
 	g.StaticFS("/static/admin", http.FS(web.Admin()))
-
 	server.RegisterRoutes(g, db, cfg)
 
 	if cfg.Server.Port == "" {
 		cfg.Server.Port = "8000"
 	}
 	log.Printf("fenfa-server %s (%s) listening on :%s", version, commit, cfg.Server.Port)
-	if err := g.Run(":" + cfg.Server.Port); err != nil {
-		log.Fatal(err)
-	}
+	log.Fatal(g.Run(":" + cfg.Server.Port))
 }

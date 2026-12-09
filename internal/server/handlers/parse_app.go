@@ -13,11 +13,8 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	"image/png"
-	"math"
-	"time"
-
 	"io"
-	"mime/multipart"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/avast/apkparser"
 	"github.com/gin-gonic/gin"
@@ -34,221 +32,180 @@ import (
 	"howett.net/plist"
 )
 
-// ParseAppInfo extracts metadata from APK/IPA files
+const (
+	maxArchiveMemberBytes = 16 << 20
+	maxIconDim            = 4096
+)
+
+var (
+	reAPKLauncherIcon = regexp.MustCompile(`^res/(mipmap|drawable)[^/]*/(ic_?launcher(?:_round|_foreground|_monochrome)?|launcher|appicon|icon)[^/]*\.(png|webp|jpg|jpeg)$`)
+	reAPKAnyResImg    = regexp.MustCompile(`^res/(mipmap|drawable)[^/]*/[^/]*\.(png|webp|jpg|jpeg)$`)
+	reAPKAdaptiveXML  = regexp.MustCompile(`^res/(mipmap|drawable)-anydpi-v26/[^/]+\.xml$`)
+	reAPKLauncherVec  = regexp.MustCompile(`^res/(mipmap|drawable)[^/]*/(ic_?launcher(?:_round|_foreground|_monochrome)?|launcher|appicon|icon)[^/]*\.xml$`)
+	reAPKRootImg      = regexp.MustCompile(`^res/[^/]+\.(png|jpg|jpeg|webp)$`)
+	reAPKAssetImg     = regexp.MustCompile(`^assets/.*/(ic_?launcher[^/]*|appicon[^/]*|icon[^/]*|logo[^/]*)\.(png|jpg|jpeg|webp)$`)
+)
+
 func ParseAppInfo() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		file, err := c.FormFile("app_file")
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "BAD_REQUEST", "message": "missing app_file"}})
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "missing app_file")
 			return
 		}
-
-		ext := strings.ToLower(filepath.Ext(file.Filename))
-
 		var result gin.H
-		var parseErr error
-
-		switch ext {
+		switch strings.ToLower(filepath.Ext(file.Filename)) {
 		case ".apk":
-			result, parseErr = parseAPK(file)
+			if src, e := file.Open(); e != nil {
+				err = e
+			} else if tmp, e := os.CreateTemp("", "upload-*.apk"); e != nil {
+				src.Close()
+				err = e
+			} else {
+				path := tmp.Name()
+				_, err = io.Copy(tmp, src)
+				src.Close()
+				tmp.Close()
+				if err == nil {
+					result, err = parseAPKFromPath(path, file.Filename, file.Size)
+				}
+				_ = os.Remove(path)
+			}
 		case ".ipa":
-			result, parseErr = parseIPA(file)
+			if src, e := file.Open(); e != nil {
+				err = e
+			} else {
+				defer src.Close()
+				if zr, ze := zip.NewReader(src, file.Size); ze != nil {
+					err = fmt.Errorf("failed to read IPA: %w", ze)
+				} else {
+					result, err = parseIPAFromZip(zr, file.Filename, file.Size)
+				}
+			}
 		default:
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "BAD_REQUEST", "message": "unsupported file type, must be .apk or .ipa"}})
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "unsupported file type, must be .apk or .ipa")
 			return
 		}
-
-		if parseErr != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "PARSE_ERROR", "message": parseErr.Error()}})
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "PARSE_ERROR", err.Error())
 			return
 		}
-
-		c.JSON(http.StatusOK, gin.H{"ok": true, "data": result})
+		okJSON(c, http.StatusOK, result)
 	}
 }
 
-// ------------------------------
-// Android (APK)
-// ------------------------------
-
-func parseAPK(file *multipart.FileHeader) (gin.H, error) {
-	// Save uploaded file to a temp path
-	src, err := file.Open()
+func readZipLimited(f *zip.File, maxSize int64) []byte {
+	if f == nil || f.UncompressedSize64 > uint64(maxSize) {
+		return nil
+	}
+	rc, err := f.Open()
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	defer src.Close()
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, maxSize+1))
+	if err != nil || int64(len(data)) > maxSize {
+		return nil
+	}
+	return data
+}
 
-	tmp, err := os.CreateTemp("", "upload-*.apk")
-	if err != nil {
-		return nil, err
+func indexZipFiles(files []*zip.File) map[string]*zip.File {
+	idx := make(map[string]*zip.File, len(files))
+	for _, f := range files {
+		idx[f.Name] = f
 	}
-	path := tmp.Name()
-	defer os.Remove(path)
-	if _, err := io.Copy(tmp, src); err != nil {
-		tmp.Close()
-		return nil, err
-	}
-	tmp.Close()
+	return idx
+}
 
-	// Use apkparser to produce resolved AndroidManifest.xml
-	var manifestBuf bytes.Buffer
-	xmlEnc := xml.NewEncoder(&manifestBuf)
-	xmlEnc.Indent("", "  ")
-	zipErr, _, manErr := apkparser.ParseApk(path, xmlEnc)
-	if zipErr != nil {
+func normResBase(ref string) string {
+	s := strings.TrimPrefix(strings.TrimSpace(ref), "@")
+	if i := strings.LastIndex(s, "/"); i >= 0 {
+		s = s[i+1:]
+	}
+	if i := strings.LastIndex(s, "."); i >= 0 {
+		s = s[:i]
+	}
+	return strings.ToLower(s)
+}
+
+func parseAPKFromPath(path, origFilename string, fileSize int64) (gin.H, error) {
+	var buf bytes.Buffer
+	enc := xml.NewEncoder(&buf)
+	if zipErr, _, manErr := apkparser.ParseApk(path, enc); zipErr != nil {
 		return nil, fmt.Errorf("failed to open APK: %w", zipErr)
-	}
-	if manErr != nil {
+	} else if manErr != nil {
 		return nil, fmt.Errorf("failed to parse AndroidManifest.xml: %w", manErr)
 	}
-	_ = xmlEnc.Flush()
+	_ = enc.Flush()
 
-	// Parse produced XML to extract fields
-	pkgName, verName, verCode := "", "", 0
-	minSDK, targetSDK := "", ""
-	appLabel, iconRef := "", ""
-
-	dec := xml.NewDecoder(bytes.NewReader(manifestBuf.Bytes()))
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			name := t.Name.Local
-			if name == "manifest" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "package" {
-						pkgName = a.Value
-					}
-					if a.Name.Local == "versionName" {
-						verName = a.Value
-					}
-					if a.Name.Local == "versionCode" {
-						if n, err := strconv.Atoi(a.Value); err == nil {
-							verCode = n
-						}
-					}
-				}
-			} else if name == "uses-sdk" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "minSdkVersion" {
-						minSDK = a.Value
-					}
-					if a.Name.Local == "targetSdkVersion" {
-						targetSDK = a.Value
-					}
-				}
-			} else if name == "application" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "label" && appLabel == "" {
-						appLabel = a.Value
-					}
-					if a.Name.Local == "icon" && iconRef == "" {
-						iconRef = a.Value
-					}
-					// Android adaptive icons may only set roundIcon
-					if a.Name.Local == "roundIcon" && iconRef == "" {
-						iconRef = a.Value
-					}
-				}
-			}
+	var man struct {
+		Package     string `xml:"package,attr"`
+		VersionName string `xml:"versionName,attr"`
+		VersionCode int    `xml:"versionCode,attr"`
+		UsesSDK     struct {
+			MinSDK    string `xml:"minSdkVersion,attr"`
+			TargetSDK string `xml:"targetSdkVersion,attr"`
+		} `xml:"uses-sdk"`
+		Application struct {
+			Label     string `xml:"label,attr"`
+			Icon      string `xml:"icon,attr"`
+			RoundIcon string `xml:"roundIcon,attr"`
+		} `xml:"application"`
+	}
+	if err := xml.Unmarshal(buf.Bytes(), &man); err != nil {
+		return nil, err
+	}
+	appLabel := man.Application.Label
+	if appLabel == "" && man.Package != "" {
+		parts := strings.Split(man.Package, ".")
+		if last := parts[len(parts)-1]; last != "" {
+			appLabel = strings.ToUpper(last[:1]) + last[1:]
 		}
 	}
-
-	res := gin.H{
-		"platform":     "android",
-		"package_name": pkgName,
-		"version_name": verName,
-		"version_code": verCode,
-		"app_name":     appLabel,
-		"file_size":    file.Size,
-		"file_name":    file.Filename,
+	res := gin.H{"platform": "android", "package_name": man.Package, "version_name": man.VersionName, "version_code": man.VersionCode, "app_name": appLabel, "file_size": fileSize, "file_name": origFilename}
+	if man.UsesSDK.MinSDK != "" {
+		res["min_sdk"] = "Android " + man.UsesSDK.MinSDK
 	}
-	if minSDK != "" {
-		res["min_sdk"] = fmt.Sprintf("Android %s", minSDK)
+	if man.UsesSDK.TargetSDK != "" {
+		res["target_sdk"] = "Android " + man.UsesSDK.TargetSDK
 	}
-	if targetSDK != "" {
-		res["target_sdk"] = fmt.Sprintf("Android %s", targetSDK)
+	if zr, err := zip.OpenReader(path); err == nil {
+		defer zr.Close()
+		idx := indexZipFiles(zr.File)
+		iconRef := coalesceFirstNonEmpty(man.Application.Icon, man.Application.RoundIcon)
+		if icon := coalesceFirstNonEmpty(extractAPKIconByRef(&zr.Reader, idx, iconRef), extractAPKIconHeuristicFromReader(&zr.Reader, idx)); icon != "" {
+			res["icon_base64"] = icon
+		}
 	}
-
-	// Try to extract icon from APK zip
-	if iconData, _ := extractAPKIconFromPathCandidates(path, iconRef); iconData != "" {
-		res["icon_base64"] = iconData
-	} else if iconData := extractAPKIconHeuristic(path); iconData != "" {
-		res["icon_base64"] = iconData
-	}
-
-	// Fallback label if empty: derive from package name
-	if res["app_name"] == "" && pkgName != "" {
-		parts := strings.Split(pkgName, ".")
-		res["app_name"] = strings.Title(parts[len(parts)-1])
-	}
-
 	return res, nil
 }
 
-func extractAPKIconFromPathCandidates(apkPath, iconRef string) (string, bool) {
-	if iconRef == "" {
-		return "", false
-	}
-	// Normalize icon base name
-	base := iconRef
-	base = strings.TrimPrefix(base, "@")
-	if idx := strings.LastIndex(base, "/"); idx >= 0 {
-		base = base[idx+1:]
-	}
-	if idx := strings.LastIndex(base, "."); idx >= 0 {
-		base = base[idx+1:]
-	}
-
-	cands := []string{}
-	dens := []string{"xxxhdpi", "xxhdpi", "xhdpi", "hdpi", "mdpi"}
-	for _, d := range dens {
-		for _, ext := range []string{".png", ".webp", ".jpg", ".jpeg"} {
-			cands = append(cands,
-				fmt.Sprintf("res/mipmap-%s/%s%s", d, base, ext),
-				fmt.Sprintf("res/mipmap-%s-v26/%s%s", d, base, ext),
-				fmt.Sprintf("res/drawable-%s/%s%s", d, base, ext),
-				fmt.Sprintf("res/drawable-%s-v26/%s%s", d, base, ext),
-			)
+func findBestAPKResImg(zr *zip.Reader, base string) *zip.File {
+	var best *zip.File
+	for _, f := range zr.File {
+		low := strings.ToLower(f.Name)
+		if !strings.HasPrefix(low, "res/mipmap") && !strings.HasPrefix(low, "res/drawable") {
+			continue
+		}
+		file := filepath.Base(low)
+		ext := filepath.Ext(file)
+		if strings.TrimSuffix(file, ext) == base && (ext == ".png" || ext == ".webp" || ext == ".jpg" || ext == ".jpeg") && (best == nil || f.UncompressedSize64 > best.UncompressedSize64) {
+			best = f
 		}
 	}
-	for _, ext := range []string{".png", ".webp", ".jpg", ".jpeg"} {
-		cands = append(cands, "res/drawable/"+base+ext, "res/mipmap/"+base+ext)
-	}
+	return best
+}
 
-	zr, err := zip.OpenReader(apkPath)
-	if err != nil {
-		return "", false
+func extractAPKIconByRef(zr *zip.Reader, idx map[string]*zip.File, iconRef string) string {
+	base := normResBase(iconRef)
+	if base == "" {
+		return ""
 	}
-	defer zr.Close()
-
-	for _, cand := range cands {
-		for _, f := range zr.File {
-			if f.Name == cand {
-				rc, err := f.Open()
-				if err != nil {
-					continue
-				}
-				b, _ := io.ReadAll(rc)
-				rc.Close()
-				if s := imageToBase64(b); s != "" {
-					return s, true
-				}
-			}
-		}
+	if s := imageToBase64(readZipLimited(findBestAPKResImg(zr, base), maxArchiveMemberBytes)); s != "" {
+		return s
 	}
-	// Try adaptive icon XML (anydpi-v26) to find foreground bitmap
-	if s := extractAPKIconFromAdaptiveXML(zr, base); s != "" {
-		return s, true
-	}
-	return "", false
+	return extractAPKIconFromAdaptiveXML(zr, idx, base)
 }
 
 func extractAPKIconHeuristic(apkPath string) string {
@@ -257,766 +214,354 @@ func extractAPKIconHeuristic(apkPath string) string {
 		return ""
 	}
 	defer zr.Close()
-
-	type cand struct {
-		name string
-		size uint64
-		file *zip.File
-	}
-	cands := []cand{}
-	re := regexp.MustCompile(`^res/(mipmap|drawable)[^/]*/(ic_?launcher(?:_round|_foreground|_monochrome)?|launcher|appicon|icon)[^/]*\.(png|webp|jpg|jpeg)$`)
-	for _, f := range zr.File {
-		if re.MatchString(strings.ToLower(f.Name)) {
-			cands = append(cands, cand{name: f.Name, size: f.UncompressedSize64, file: f})
-
-		}
-	}
-	if len(cands) == 0 {
-		// Fallback: pick the largest image under res/(mipmap|drawable)
-		imgRe := regexp.MustCompile(`^res/(mipmap|drawable)[^/]*\/[^/]*\.(png|webp|jpg|jpeg)$`)
-		for _, f := range zr.File {
-			if imgRe.MatchString(strings.ToLower(f.Name)) {
-				cands = append(cands, cand{name: f.Name, size: f.UncompressedSize64, file: f})
-			}
-		}
-		// If still none, try adaptive-icon XML → vector渲染
-		if len(cands) == 0 {
-			// 1) anydpi-v26 adaptive icon XMLs
-			aiRe := regexp.MustCompile(`^res/(mipmap|drawable)-anydpi-v26/[^/]+\.xml$`)
-			for _, f := range zr.File {
-				name := strings.ToLower(f.Name)
-				if aiRe.MatchString(name) {
-					rc, err := f.Open()
-					if err != nil {
-						continue
-					}
-					data, _ := io.ReadAll(rc)
-					rc.Close()
-					if bytes.Contains(data, []byte("<adaptive-icon")) {
-						// parse foreground then search bitmap or vector-render
-						base := strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
-						if s := extractAPKIconFromAdaptiveXML(zr, base); s != "" {
-							return s
-						}
-					}
-				}
-			}
-			// 2) common launcher/foreground vectors
-			vxRe := regexp.MustCompile(`^res/(mipmap|drawable)[^/]*/(ic_?launcher(?:_round|_foreground|_monochrome)?|launcher|appicon|icon)[^/]*\.xml$`)
-			for _, f := range zr.File {
-				if vxRe.MatchString(strings.ToLower(f.Name)) {
-					rc, err := f.Open()
-					if err != nil {
-						continue
-					}
-					xmlData, _ := io.ReadAll(rc)
-					rc.Close()
-					if bytes.Contains(xmlData, []byte("<vector")) {
-						if s := renderVectorDrawableToPNG(xmlData, 512); s != "" {
-							return s
-						}
-					}
-				}
-			}
-			// Nothing found -> try generic res/* root images (obfuscated AAPT2 paths)
-			// Pick the best-looking candidate by image dimensions (prefer square and medium-large)
-			bestScore := -1.0
-			var bestFile *zip.File
-			imgRootRe := regexp.MustCompile(`^res/[^/]+\.(png|jpg|jpeg|webp)$`)
-			for _, f := range zr.File {
-				name := strings.ToLower(f.Name)
-				if !imgRootRe.MatchString(name) {
-					continue
-				}
-				// skip nine-patch
-				if strings.HasSuffix(name, ".9.png") {
-					continue
-				}
-				// Try to open and decode to get dimensions
-				rc, err := f.Open()
-				if err != nil {
-					continue
-				}
-				b, _ := io.ReadAll(rc)
-				rc.Close()
-				img, _, err := image.Decode(bytes.NewReader(b))
-				if err != nil {
-					continue
-				}
-				w := img.Bounds().Dx()
-				h := img.Bounds().Dy()
-				if w < 96 || h < 96 {
-					continue
-				}
-				// score: closeness to square and size towards 512
-				aspect := 1.0
-				if w > 0 && h > 0 {
-					if w > h {
-						aspect = float64(h) / float64(w)
-					} else {
-						aspect = float64(w) / float64(h)
-					}
-				}
-				mh := w
-				if h > w {
-					mh = h
-				}
-				sizePref := 1.0 - math.Min(1.0, math.Abs(float64(mh-512))/512.0)
-				score := aspect*0.7 + sizePref*0.3
-				if score > bestScore {
-					bestScore = score
-					bestFile = f
-				}
-			}
-			if bestFile != nil {
-				fmt.Println("[parse-app] res root icon candidate:", bestFile.Name)
-				rc, err := bestFile.Open()
-				if err == nil {
-					b, _ := io.ReadAll(rc)
-					rc.Close()
-					return imageToBase64(b)
-				}
-			}
-			// Try common asset icons as the last resort (Flutter/React Native)
-			bestScore = -1.0
-			bestFile = nil
-			assetRe := regexp.MustCompile(`^assets/.*/(ic_?launcher[^/]*|appicon[^/]*|icon[^/]*|logo[^/]*)\.(png|jpg|jpeg|webp)$`)
-			for _, f := range zr.File {
-				name := strings.ToLower(f.Name)
-				if !assetRe.MatchString(name) {
-					continue
-				}
-				rc, err := f.Open()
-				if err != nil {
-					continue
-				}
-				b, _ := io.ReadAll(rc)
-				rc.Close()
-				img, _, err := image.Decode(bytes.NewReader(b))
-				if err != nil {
-					continue
-				}
-				w := img.Bounds().Dx()
-				h := img.Bounds().Dy()
-				if w < 96 || h < 96 {
-					continue
-				}
-				aspect := 1.0
-				if w > h {
-					aspect = float64(h) / float64(w)
-				} else {
-					aspect = float64(w) / float64(h)
-				}
-				mh := w
-				if h > w {
-					mh = h
-				}
-				sizePref := 1.0 - math.Min(1.0, math.Abs(float64(mh-512))/512.0)
-				score := aspect*0.7 + sizePref*0.3
-				if score > bestScore {
-					bestScore = score
-					bestFile = f
-				}
-			}
-			if bestFile != nil {
-				fmt.Println("[parse-app] assets icon candidate:", bestFile.Name)
-				rc, err := bestFile.Open()
-				if err == nil {
-					b, _ := io.ReadAll(rc)
-					rc.Close()
-					return imageToBase64(b)
-				}
-			}
-
-			return ""
-		}
-	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].size > cands[j].size })
-	rc, err := cands[0].file.Open()
-	if err != nil {
-		return ""
-	}
-	b, _ := io.ReadAll(rc)
-	rc.Close()
-	return imageToBase64(b)
+	return extractAPKIconHeuristicFromReader(&zr.Reader, indexZipFiles(zr.File))
 }
 
-// ------------------------------
-// iOS (IPA)
-// ------------------------------
-
-func parseIPA(file *multipart.FileHeader) (gin.H, error) {
-	src, err := file.Open()
-	if err != nil {
-		return nil, err
+func bestSquareIconCandidate(files []*zip.File, re *regexp.Regexp, skipNinePatch bool) *zip.File {
+	bestScore := -1.0
+	var best *zip.File
+	for _, f := range files {
+		name := strings.ToLower(f.Name)
+		if !re.MatchString(name) || (skipNinePatch && strings.HasSuffix(name, ".9.png")) || f.UncompressedSize64 > maxArchiveMemberBytes {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		cfg, _, err := image.DecodeConfig(io.LimitReader(rc, 64<<10))
+		rc.Close()
+		if err != nil || cfg.Width < 96 || cfg.Height < 96 || cfg.Width > maxIconDim || cfg.Height > maxIconDim {
+			continue
+		}
+		score := float64(min(cfg.Width, cfg.Height))/float64(max(cfg.Width, cfg.Height))*0.7 + (1.0-math.Min(1.0, math.Abs(float64(max(cfg.Width, cfg.Height)-512))/512.0))*0.3
+		if score > bestScore {
+			bestScore, best = score, f
+		}
 	}
-	defer src.Close()
+	return best
+}
 
-	buf := new(bytes.Buffer)
-	if _, err := io.Copy(buf, src); err != nil {
-		return nil, err
+func extractAPKIconHeuristicFromReader(zr *zip.Reader, idx map[string]*zip.File) string {
+	var bestLauncher, bestAny *zip.File
+	for _, f := range zr.File {
+		low := strings.ToLower(f.Name)
+		if reAPKLauncherIcon.MatchString(low) && (bestLauncher == nil || f.UncompressedSize64 > bestLauncher.UncompressedSize64) {
+			bestLauncher = f
+		} else if bestLauncher == nil && reAPKAnyResImg.MatchString(low) && (bestAny == nil || f.UncompressedSize64 > bestAny.UncompressedSize64) {
+			bestAny = f
+		}
 	}
+	if best := bestLauncher; best != nil {
+		return imageToBase64(readZipLimited(best, maxArchiveMemberBytes))
+	}
+	if bestAny != nil {
+		return imageToBase64(readZipLimited(bestAny, maxArchiveMemberBytes))
+	}
+	for _, f := range zr.File {
+		low := strings.ToLower(f.Name)
+		if reAPKAdaptiveXML.MatchString(low) && bytes.Contains(readZipLimited(f, maxArchiveMemberBytes), []byte("<adaptive-icon")) {
+			if s := extractAPKIconFromAdaptiveXML(zr, idx, strings.TrimSuffix(filepath.Base(low), filepath.Ext(low))); s != "" {
+				return s
+			}
+		}
+		if reAPKLauncherVec.MatchString(low) {
+			if data := readZipLimited(f, maxArchiveMemberBytes); bytes.Contains(data, []byte("<vector")) {
+				if img := renderVectorDrawableToImage(data, 512); img != nil {
+					return encodePNGDataURL(img)
+				}
+			}
+		}
+	}
+	if f := bestSquareIconCandidate(zr.File, reAPKRootImg, true); f != nil {
+		return imageToBase64(readZipLimited(f, maxArchiveMemberBytes))
+	}
+	if f := bestSquareIconCandidate(zr.File, reAPKAssetImg, false); f != nil {
+		return imageToBase64(readZipLimited(f, maxArchiveMemberBytes))
+	}
+	return ""
+}
 
-	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+func parseIPAFromPath(path, origFilename string, fileSize int64) (gin.H, error) {
+	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read IPA: %w", err)
 	}
+	defer zr.Close()
+	return parseIPAFromZip(&zr.Reader, origFilename, fileSize)
+}
 
+type ipaInfoPlist struct {
+	BundleID    string `plist:"CFBundleIdentifier"`
+	Version     string `plist:"CFBundleShortVersionString"`
+	Build       string `plist:"CFBundleVersion"`
+	DisplayName string `plist:"CFBundleDisplayName"`
+	Name        string `plist:"CFBundleName"`
+	MinOS       string `plist:"MinimumOSVersion"`
+	IconName    string `plist:"CFBundleIconName"`
+	Icons       struct {
+		Primary struct {
+			Name  string   `plist:"CFBundleIconName"`
+			Files []string `plist:"CFBundleIconFiles"`
+		} `plist:"CFBundlePrimaryIcon"`
+	} `plist:"CFBundleIcons"`
+}
+
+func parseIPAFromZip(zr *zip.Reader, origFilename string, fileSize int64) (gin.H, error) {
+	idx := indexZipFiles(zr.File)
 	var plistFile *zip.File
 	var appDir string
 	for _, f := range zr.File {
-		if strings.HasPrefix(f.Name, "Payload/") && strings.HasSuffix(f.Name, ".app/Info.plist") {
-			plistFile = f
-			appDir = filepath.Dir(f.Name)
+		if strings.HasPrefix(f.Name, "Payload/") && strings.HasSuffix(f.Name, ".app/Info.plist") && strings.Count(f.Name, "/") == 2 {
+			plistFile, appDir = f, filepath.Dir(f.Name)
 			break
 		}
 	}
 	if plistFile == nil {
 		return nil, fmt.Errorf("Info.plist not found")
 	}
-
-	rc, err := plistFile.Open()
-	if err != nil {
-		return nil, err
+	plistData := readZipLimited(plistFile, maxArchiveMemberBytes)
+	if plistData == nil {
+		return nil, fmt.Errorf("Info.plist too large or unreadable")
 	}
-	data, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		return nil, err
-	}
-
-	var m map[string]interface{}
-	if _, err := plist.Unmarshal(data, &m); err != nil {
+	var info ipaInfoPlist
+	if _, err := plist.Unmarshal(plistData, &info); err != nil {
 		return nil, fmt.Errorf("failed to parse Info.plist: %w", err)
 	}
-
-	bundleID := getPlistString(m, "CFBundleIdentifier")
-	version := getPlistString(m, "CFBundleShortVersionString")
-	build := getPlistString(m, "CFBundleVersion")
-	appName := getPlistString(m, "CFBundleDisplayName")
-	if appName == "" {
-		appName = getPlistString(m, "CFBundleName")
-	}
-	minOS := getPlistString(m, "MinimumOSVersion")
-
 	res := gin.H{
-		"platform":  "ios",
-		"bundle_id": bundleID,
-		"version":   version,
-		"build":     build,
-		"app_name":  appName,
-		"min_os":    fmt.Sprintf("iOS %s", minOS),
-		"file_size": file.Size,
-		"file_name": file.Filename,
+		"platform": "ios", "bundle_id": info.BundleID, "version": info.Version, "build": info.Build,
+		"app_name": coalesceFirstNonEmpty(info.DisplayName, info.Name), "min_os": "iOS " + info.MinOS,
+		"file_size": fileSize, "file_name": origFilename,
 	}
-
-	// Try extracting icon from Assets.car first (supports modern IPAs)
-	if icon := extractIPAIconFromAssetsCar(zr, appDir, m); icon != "" {
-		res["icon_base64"] = icon
-	} else if icon := extractIPAIcon(zr, appDir, m); icon != "" { // fallback to standalone PNGs
+	if icon := coalesceFirstNonEmpty(extractIPAIconFromAssetsCar(idx, appDir, info), extractIPAIcon(zr, idx, appDir, info)); icon != "" {
 		res["icon_base64"] = icon
 	}
-
-	// Extract provisioning profile information
-	if profile := extractMobileProvision(zr, appDir); profile != nil {
-		res["provisioning_profile"] = profile
+	if prof := parseMobileProvisionRaw(readZipLimited(idx[appDir+"/embedded.mobileprovision"], maxArchiveMemberBytes)); prof != nil {
+		res["provisioning_profile"] = prof.toGinH()
 	}
-
 	return res, nil
 }
 
-func getPlistString(m map[string]interface{}, key string) string {
-	if v, ok := m[key]; ok {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
-}
+func strFromMap(m map[string]any, key string) string { s, _ := m[key].(string); return s }
 
-// Parse adaptive icon XML under anydpi-v26 and composite background + foreground into a square PNG
-func extractAPKIconFromAdaptiveXML(zr *zip.ReadCloser, base string) string {
-	// Candidate XML paths for adaptive icons
-	xmlCands := []string{
-		fmt.Sprintf("res/mipmap-anydpi-v26/%s.xml", base),
-		fmt.Sprintf("res/drawable-anydpi-v26/%s.xml", base),
-		fmt.Sprintf("res/mipmap-anydpi/%s.xml", base),
-		fmt.Sprintf("res/drawable-anydpi/%s.xml", base),
-	}
+func extractAPKIconFromAdaptiveXML(zr *zip.Reader, idx map[string]*zip.File, base string) string {
 	var xmlData []byte
-	for _, cand := range xmlCands {
-		for _, f := range zr.File {
-			if f.Name == cand {
-				rc, err := f.Open()
-				if err != nil {
-					continue
-				}
-				b, _ := io.ReadAll(rc)
-				rc.Close()
-				xmlData = b
-				break
-			}
-		}
-		if len(xmlData) > 0 {
+	for _, d := range []string{"mipmap-anydpi-v26", "drawable-anydpi-v26", "mipmap-anydpi", "drawable-anydpi"} {
+		if xmlData = readZipLimited(idx["res/"+d+"/"+base+".xml"], maxArchiveMemberBytes); len(xmlData) > 0 {
 			break
 		}
 	}
-	if len(xmlData) == 0 {
+	var ai struct {
+		Background struct {
+			Drawable string `xml:"drawable,attr"`
+		} `xml:"background"`
+		Foreground struct {
+			Drawable string `xml:"drawable,attr"`
+		} `xml:"foreground"`
+	}
+	if len(xmlData) == 0 || xml.Unmarshal(xmlData, &ai) != nil {
 		return ""
 	}
-
-	// <adaptive-icon>
-	//   <background android:drawable="@color/... or @drawable/... or #RRGGBB"/>
-	//   <foreground android:drawable="@drawable/... or vector"/>
-	// </adaptive-icon>
-	dec := xml.NewDecoder(bytes.NewReader(xmlData))
-	fgRef := ""
-	bgRef := ""
-	bgColorStr := ""
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return ""
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Local == "foreground" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "drawable" && fgRef == "" {
-						fgRef = a.Value
-					}
-				}
-			}
-			if t.Name.Local == "background" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "drawable" && bgRef == "" && bgColorStr == "" {
-						v := strings.TrimSpace(a.Value)
-						// immediate color value
-						if strings.HasPrefix(v, "#") || strings.HasPrefix(strings.ToLower(v), "0x") {
-							bgColorStr = v
-						} else {
-							bgRef = v
-						}
-					}
-				}
-			}
-		}
+	bgVal, bgRef, bgColor := strings.TrimSpace(ai.Background.Drawable), "", ""
+	if strings.HasPrefix(bgVal, "#") || strings.HasPrefix(strings.ToLower(bgVal), "0x") {
+		bgColor = bgVal
+	} else {
+		bgRef = bgVal
 	}
-
-	// Try to load both layers and composite
 	const outSize = 512
-	var bgImg image.Image
-	var fgImg image.Image
-	// background color (if direct)
 	var bgFill *image.Uniform
-	if bgColorStr != "" {
-		if hex, a := parseAndroidColor(bgColorStr); hex != "" {
-			s := strings.TrimPrefix(hex, "#")
-			if len(s) == 6 {
-				r, _ := strconv.ParseUint(s[0:2], 16, 8)
-				g, _ := strconv.ParseUint(s[2:4], 16, 8)
-				b, _ := strconv.ParseUint(s[4:6], 16, 8)
-				bgFill = &image.Uniform{C: color.NRGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: uint8(a*255 + 0.5)}}
-			}
-		}
+	if hexCol, a := parseAndroidColor(bgColor); len(hexCol) == 7 {
+		r, _ := strconv.ParseUint(hexCol[1:3], 16, 8)
+		g, _ := strconv.ParseUint(hexCol[3:5], 16, 8)
+		b, _ := strconv.ParseUint(hexCol[5:7], 16, 8)
+		bgFill = &image.Uniform{C: color.NRGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: uint8(a*255 + 0.5)}}
 	}
-	if bgRef != "" {
-		if img := loadDrawableImage(zr, bgRef, outSize); img != nil {
-			bgImg = img
-		}
-	}
-	if fgRef != "" {
-		if img := loadDrawableImage(zr, fgRef, outSize); img != nil {
-			fgImg = img
-		}
-	}
-	// If nothing to composite, fall back to previous foreground-only logic
+	bgImg, fgImg := loadDrawableImage(zr, bgRef, outSize, 0), loadDrawableImage(zr, ai.Foreground.Drawable, outSize, 0)
 	if fgImg == nil && bgImg == nil && bgFill == nil {
-		// normalize and try existing logic
-		fg := strings.TrimPrefix(fgRef, "@")
-		if idx := strings.LastIndex(fg, "/"); idx >= 0 {
-			fg = fg[idx+1:]
-		}
-		if idx := strings.LastIndex(fg, "."); idx >= 0 {
-			fg = fg[:idx]
-		}
-		if s := findImageByBaseInZip(zr, fg); s != "" {
-			return s
-		}
-		if alt := resolveImageBaseFromXML(zr, fg); alt != "" {
-			if s := findImageByBaseInZip(zr, alt); s != "" {
-				return s
-			}
-			if xmlData := findVectorXMLByBaseInZip(zr, alt); xmlData != nil {
-				if s := renderVectorDrawableToPNG(xmlData, outSize); s != "" {
-					return s
-				}
-			}
-		}
-		if xmlData := findVectorXMLByBaseInZip(zr, fg); xmlData != nil {
-			if s := renderVectorDrawableToPNG(xmlData, outSize); s != "" {
-				return s
-			}
-		}
 		return ""
 	}
-
-	// Compose canvas
 	canvas := image.NewRGBA(image.Rect(0, 0, outSize, outSize))
 	if bgFill != nil {
 		draw.Draw(canvas, canvas.Bounds(), bgFill, image.Point{}, draw.Src)
 	}
-	if bgImg != nil {
-		scaled := scaleImageToFit(bgImg, outSize)
-		draw.Draw(canvas, canvas.Bounds(), scaled, image.Point{}, draw.Over)
-	}
-	if fgImg != nil {
-		scaled := scaleImageToFit(fgImg, outSize)
-		draw.Draw(canvas, canvas.Bounds(), scaled, image.Point{}, draw.Over)
-	}
-	var out bytes.Buffer
-	if err := png.Encode(&out, canvas); err != nil {
-		return ""
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(out.Bytes())
-}
-
-// Resolve image base referenced inside an intermediate XML drawable, e.g. <bitmap android:src="@drawable/xxx">
-func resolveImageBaseFromXML(zr *zip.ReadCloser, base string) string {
-	// find any res/(drawable|mipmap)*/<base>.xml
-	re := regexp.MustCompile("^res/(mipmap|drawable)[^/]*/" + regexp.QuoteMeta(base) + `\.xml$`)
-	for _, f := range zr.File {
-		if re.MatchString(strings.ToLower(f.Name)) {
-			rc, err := f.Open()
-			if err != nil {
-				continue
-			}
-			data, _ := io.ReadAll(rc)
-			rc.Close()
-			dec := xml.NewDecoder(bytes.NewReader(data))
-			for {
-				tok, err := dec.Token()
-				if err == io.EOF {
-					break
-				}
-				if err != nil {
-					break
-				}
-				switch t := tok.(type) {
-				case xml.StartElement:
-					// Common cases: <bitmap android:src="@drawable/xxx"/> or <inset android:drawable="@drawable/xxx"/>
-					for _, a := range t.Attr {
-						if (a.Name.Local == "src" || a.Name.Local == "drawable") && strings.HasPrefix(a.Value, "@") {
-							ref := strings.TrimPrefix(a.Value, "@")
-							if idx := strings.LastIndex(ref, "/"); idx >= 0 {
-								ref = ref[idx+1:]
-							}
-							if idx := strings.LastIndex(ref, "."); idx >= 0 {
-								ref = ref[:idx]
-							}
-							return ref
-						}
-					}
-				}
-
-			}
+	for _, img := range []image.Image{bgImg, fgImg} {
+		if img != nil {
+			draw.Draw(canvas, canvas.Bounds(), scaleImageToFit(img, outSize), image.Point{}, draw.Over)
 		}
 	}
-	return ""
+	return encodePNGDataURL(canvas)
 }
 
-// Find vector drawable XML by base name
-func findVectorXMLByBaseInZip(zr *zip.ReadCloser, base string) []byte {
-	re := regexp.MustCompile("^res/(mipmap|drawable)[^/]*/" + regexp.QuoteMeta(base) + `\.xml$`)
-	for _, f := range zr.File {
-		if re.MatchString(strings.ToLower(f.Name)) {
-			rc, err := f.Open()
-			if err != nil {
-				continue
-			}
-			b, _ := io.ReadAll(rc)
-			rc.Close()
-			// Quick check: must be a <vector> drawable
-			if bytes.Contains(b, []byte("<vector")) {
-				return b
-			}
-		}
-	}
-	return nil
-}
-
-// Render Android Vector Drawable XML to PNG (size x size), return data URL
-func renderVectorDrawableToPNG(xmlData []byte, size int) string {
-	svg, ok := vectorDrawableToSVG(xmlData)
-	if !ok {
-		return ""
-	}
-	icon, err := oksvg.ReadIconStream(bytes.NewReader([]byte(svg)))
-	if err != nil {
-		return ""
-	}
-	w, h := float64(size), float64(size)
-	icon.SetTarget(0, 0, w, h)
-	img := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-	scanner := rasterx.NewScannerGV(int(w), int(h), img, img.Bounds())
-	r := rasterx.NewDasher(int(w), int(h), scanner)
-	icon.Draw(r, 1.0)
-	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
-		return ""
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(out.Bytes())
-}
-
-// Render Android Vector Drawable XML to in-memory image (size x size)
-func renderVectorDrawableToImage(xmlData []byte, size int) image.Image {
-	svg, ok := vectorDrawableToSVG(xmlData)
-	if !ok {
-		return nil
-	}
-	icon, err := oksvg.ReadIconStream(bytes.NewReader([]byte(svg)))
-	if err != nil {
-		return nil
-	}
-	w, h := float64(size), float64(size)
-	icon.SetTarget(0, 0, w, h)
-	img := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-	scanner := rasterx.NewScannerGV(int(w), int(h), img, img.Bounds())
-	r := rasterx.NewDasher(int(w), int(h), scanner)
-	icon.Draw(r, 1.0)
-	return img
-}
-
-// Nearest-neighbor scale to fit into a size x size square, centered
-func scaleImageToFit(src image.Image, size int) *image.RGBA {
-	if src == nil || size <= 0 {
-		return image.NewRGBA(image.Rect(0, 0, size, size))
-	}
-	sw := src.Bounds().Dx()
-	sh := src.Bounds().Dy()
-	if sw == 0 || sh == 0 {
-		return image.NewRGBA(image.Rect(0, 0, size, size))
-	}
-	// compute fit size preserving aspect ratio
-	scaleW := float64(size) / float64(sw)
-	scaleH := float64(size) / float64(sh)
-	s := scaleW
-	if scaleH < s {
-		s = scaleH
-	}
-	nw := int(float64(sw)*s + 0.5)
-	nh := int(float64(sh)*s + 0.5)
-	if nw <= 0 {
-		nw = 1
-	}
-	if nh <= 0 {
-		nh = 1
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, size, size))
-	offX := (size - nw) / 2
-	offY := (size - nh) / 2
-	// nearest-neighbor sampling
-	for y := 0; y < nh; y++ {
-		sy := y * sh / nh
-		for x := 0; x < nw; x++ {
-			sx := x * sw / nw
-			dst.Set(offX+x, offY+y, src.At(src.Bounds().Min.X+sx, src.Bounds().Min.Y+sy))
-		}
-	}
-	return dst
-}
-
-// Load an Android drawable reference into an image (bitmap or vector), scaled to `size`
-func loadDrawableImage(zr *zip.ReadCloser, ref string, size int) image.Image {
-	if ref == "" {
-		return nil
-	}
-	// Normalize reference to base name
-	base := strings.TrimPrefix(strings.TrimSpace(ref), "@")
-	if idx := strings.LastIndex(base, "/"); idx >= 0 {
-		base = base[idx+1:]
-	}
-	if idx := strings.LastIndex(base, "."); idx >= 0 {
-		base = base[:idx]
-	}
-	return loadDrawableImageByBase(zr, base, size, 0)
-}
-
-func loadDrawableImageByBase(zr *zip.ReadCloser, base string, size int, depth int) image.Image {
+func loadDrawableImage(zr *zip.Reader, ref string, size, depth int) image.Image {
+	base := normResBase(ref)
 	if depth > 2 || base == "" {
 		return nil
 	}
-	// 1) Try bitmap in any qualifiers
-	re := regexp.MustCompile("^res/(mipmap|drawable)[^/]*/" + regexp.QuoteMeta(base) + `\.(png|webp|jpg|jpeg)$`)
-	type cand struct {
-		size uint64
-		file *zip.File
-	}
-	cands := []cand{}
-	for _, f := range zr.File {
-		name := strings.ToLower(f.Name)
-		if re.MatchString(name) {
-			cands = append(cands, cand{size: f.UncompressedSize64, file: f})
-		}
-	}
-	if len(cands) > 0 {
-		sort.Slice(cands, func(i, j int) bool { return cands[i].size > cands[j].size })
-		rc, err := cands[0].file.Open()
-		if err == nil {
-			b, _ := io.ReadAll(rc)
-			rc.Close()
+	if b := readZipLimited(findBestAPKResImg(zr, base), maxArchiveMemberBytes); b != nil {
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil && cfg.Width <= maxIconDim && cfg.Height <= maxIconDim {
 			if img, _, err := image.Decode(bytes.NewReader(b)); err == nil {
 				return scaleImageToFit(img, size)
 			}
 		}
 	}
-	// 2) Try intermediate XML wrapper (bitmap/inset) → resolve base
-	if alt := resolveImageBaseFromXML(zr, base); alt != "" {
-		if img := loadDrawableImageByBase(zr, alt, size, depth+1); img != nil {
-			return img
+	for _, f := range zr.File {
+		low := strings.ToLower(f.Name)
+		if (!strings.HasPrefix(low, "res/mipmap") && !strings.HasPrefix(low, "res/drawable")) || !strings.HasSuffix(low, "/"+base+".xml") {
+			continue
 		}
-	}
-	// 3) Try vector drawable
-	if xmlData := findVectorXMLByBaseInZip(zr, base); xmlData != nil {
-		if img := renderVectorDrawableToImage(xmlData, size); img != nil {
-			return img
+		data := readZipLimited(f, maxArchiveMemberBytes)
+		if bytes.Contains(data, []byte("<vector")) {
+			if img := renderVectorDrawableToImage(data, size); img != nil {
+				return img
+			}
+		}
+		for dec := xml.NewDecoder(bytes.NewReader(data)); ; {
+			tok, err := dec.Token()
+			if err != nil {
+				break
+			}
+			if t, ok := tok.(xml.StartElement); ok {
+				for _, a := range t.Attr {
+					if (a.Name.Local == "src" || a.Name.Local == "drawable") && strings.HasPrefix(a.Value, "@") {
+						if img := loadDrawableImage(zr, a.Value, size, depth+1); img != nil {
+							return img
+						}
+					}
+				}
+			}
 		}
 	}
 	return nil
 }
 
-// Convert a subset of Android Vector Drawable to a simple SVG string
+func renderVectorDrawableToImage(xmlData []byte, size int) image.Image {
+	svg, ok := vectorDrawableToSVG(xmlData)
+	if !ok {
+		return nil
+	}
+	icon, err := oksvg.ReadIconStream(strings.NewReader(svg))
+	if err != nil {
+		return nil
+	}
+	icon.SetTarget(0, 0, float64(size), float64(size))
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	icon.Draw(rasterx.NewDasher(size, size, rasterx.NewScannerGV(size, size, img, img.Bounds())), 1.0)
+	return img
+}
+
+func encodePNGDataURL(img image.Image) string {
+	var out bytes.Buffer
+	if png.Encode(&out, img) != nil {
+		return ""
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(out.Bytes())
+}
+
+func scaleImageToFit(src image.Image, size int) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, size, size))
+	if src == nil || size <= 0 {
+		return dst
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw == 0 || sh == 0 {
+		return dst
+	}
+	s := min(float64(size)/float64(sw), float64(size)/float64(sh))
+	nw, nh := max(1, int(float64(sw)*s+0.5)), max(1, int(float64(sh)*s+0.5))
+	offX, offY := (size-nw)/2, (size-nh)/2
+	for y := 0; y < nh; y++ {
+		for x := 0; x < nw; x++ {
+			dst.Set(offX+x, offY+y, src.At(sb.Min.X+x*sw/nw, sb.Min.Y+y*sh/nh))
+		}
+	}
+	return dst
+}
+
+type vectorPathXML struct {
+	D           string `xml:"pathData,attr"`
+	Fill        string `xml:"fillColor,attr"`
+	FillAlpha   string `xml:"fillAlpha,attr"`
+	Stroke      string `xml:"strokeColor,attr"`
+	StrokeW     string `xml:"strokeWidth,attr"`
+	StrokeAlpha string `xml:"strokeAlpha,attr"`
+	FillType    string `xml:"fillType,attr"`
+}
+type vectorGroupXML struct {
+	Paths  []vectorPathXML  `xml:"path"`
+	Groups []vectorGroupXML `xml:"group"`
+}
+
+func collectVectorPaths(dst *[]vectorPathXML, ps []vectorPathXML, gs []vectorGroupXML) {
+	for _, p := range ps {
+		if p.D != "" {
+			*dst = append(*dst, p)
+		}
+	}
+	for _, g := range gs {
+		collectVectorPaths(dst, g.Paths, g.Groups)
+	}
+}
+
 func vectorDrawableToSVG(xmlData []byte) (string, bool) {
-	dec := xml.NewDecoder(bytes.NewReader(xmlData))
-	var vw, vh float64 = 24, 24
-	type pathDef struct {
-		D           string
-		Fill        string
-		FillAlpha   string
-		Stroke      string
-		StrokeW     string
-		StrokeAlpha string
-		FillType    string
+	var v struct {
+		ViewportW float64          `xml:"viewportWidth,attr"`
+		ViewportH float64          `xml:"viewportHeight,attr"`
+		Paths     []vectorPathXML  `xml:"path"`
+		Groups    []vectorGroupXML `xml:"group"`
 	}
-	paths := []pathDef{}
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return "", false
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Local == "vector" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "viewportWidth" {
-						if f, e := strconv.ParseFloat(a.Value, 64); e == nil {
-							vw = f
-						}
-					}
-					if a.Name.Local == "viewportHeight" {
-						if f, e := strconv.ParseFloat(a.Value, 64); e == nil {
-							vh = f
-						}
-					}
-				}
-			}
-			if t.Name.Local == "path" {
-				p := pathDef{}
-				for _, a := range t.Attr {
-					sw := a.Name.Local
-					sv := a.Value
-					switch sw {
-					case "pathData":
-						p.D = sv
-					case "fillColor":
-						p.Fill = sv
-					case "fillAlpha":
-						p.FillAlpha = sv
-					case "strokeColor":
-						p.Stroke = sv
-					case "strokeWidth":
-						p.StrokeW = sv
-					case "strokeAlpha":
-						p.StrokeAlpha = sv
-					case "fillType":
-						p.FillType = sv
-					}
-				}
-				if p.D != "" {
-					paths = append(paths, p)
-				}
-			}
-		}
+	if xml.Unmarshal(xmlData, &v) != nil {
+		return "", false
 	}
+	if v.ViewportW <= 0 {
+		v.ViewportW = 24
+	}
+	if v.ViewportH <= 0 {
+		v.ViewportH = 24
+	}
+	var paths []vectorPathXML
+	collectVectorPaths(&paths, v.Paths, v.Groups)
 	if len(paths) == 0 {
 		return "", false
 	}
-	b := &bytes.Buffer{}
-	fmt.Fprintf(b, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %g %g\">", vw, vh)
+	var b bytes.Buffer
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %g %g">`, v.ViewportW, v.ViewportH)
 	for _, p := range paths {
 		fill, fa := parseAndroidColor(p.Fill)
-		if p.FillAlpha != "" {
-			if v, e := strconv.ParseFloat(p.FillAlpha, 64); e == nil {
-				fa *= v
-			}
+		if f, err := strconv.ParseFloat(p.FillAlpha, 64); err == nil {
+			fa *= f
 		}
 		stroke, sa := parseAndroidColor(p.Stroke)
-		if p.StrokeAlpha != "" {
-			if v, e := strconv.ParseFloat(p.StrokeAlpha, 64); e == nil {
-				sa *= v
-			}
+		if f, err := strconv.ParseFloat(p.StrokeAlpha, 64); err == nil {
+			sa *= f
 		}
-		fr := ""
-		if strings.EqualFold(p.FillType, "evenOdd") {
-			fr = " fill-rule=\"evenodd\""
-		}
-		fmt.Fprintf(b, "<path d=\"%s\"", p.D)
-		if fill != "" {
-			fmt.Fprintf(b, " fill=\"%s\"", fill)
-			if fa < 1 {
-				fmt.Fprintf(b, " fill-opacity=\"%0.3f\"", fa)
-			}
-		} else {
-			fmt.Fprint(b, " fill=\"#000\"")
+		fmt.Fprintf(&b, `<path d="%s" fill="%s"`, xmlEscapeText(p.D), coalesceFirstNonEmpty(fill, "#000"))
+		if fill != "" && fa < 1 {
+			fmt.Fprintf(&b, ` fill-opacity="%0.3f"`, fa)
 		}
 		if stroke != "" {
-			fmt.Fprintf(b, " stroke=\"%s\"", stroke)
+			fmt.Fprintf(&b, ` stroke="%s"`, stroke)
 		}
 		if p.StrokeW != "" {
-			fmt.Fprintf(b, " stroke-width=\"%s\"", p.StrokeW)
+			fmt.Fprintf(&b, ` stroke-width="%s"`, xmlEscapeText(p.StrokeW))
 		}
 		if sa < 1 {
-			fmt.Fprintf(b, " stroke-opacity=\"%0.3f\"", sa)
+			fmt.Fprintf(&b, ` stroke-opacity="%0.3f"`, sa)
 		}
-		fmt.Fprintf(b, "%s/>", fr)
+		if strings.EqualFold(p.FillType, "evenOdd") {
+			b.WriteString(` fill-rule="evenodd"`)
+		}
+		b.WriteString("/>")
 	}
-	fmt.Fprint(b, "</svg>")
+	b.WriteString("</svg>")
 	return b.String(), true
 }
 
-// Parse Android color formats (#RRGGBB, #AARRGGBB, 0xRRGGBB, 0xAARRGGBB)
-func parseAndroidColor(s string) (hex string, alpha float64) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", 1
-	}
-	s = strings.TrimPrefix(s, "#")
-	if strings.HasPrefix(strings.ToLower(s), "0x") {
-		s = s[2:]
-	}
-	s = strings.TrimPrefix(s, "ffFF")
-	s = strings.TrimSpace(s)
-	if len(s) == 8 { // AARRGGBB
+func parseAndroidColor(s string) (string, float64) {
+	s = strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "#"), "0x")
+	if len(s) == 8 {
 		a, _ := strconv.ParseUint(s[0:2], 16, 8)
-		hex = "#" + s[2:8]
-		alpha = float64(a) / 255.0
-		return
+		return "#" + s[2:8], float64(a) / 255.0
 	}
 	if len(s) == 6 {
 		return "#" + s, 1
@@ -1024,602 +569,202 @@ func parseAndroidColor(s string) (hex string, alpha float64) {
 	return "", 1
 }
 
-// Search drawable/mipmap anywhere for <base>.(png|webp|jpg|jpeg) across any qualifiers
-func findImageByBaseInZip(zr *zip.ReadCloser, base string) string {
-	// match like: res/drawable-anydpi-v26/<base>.webp or res/mipmap-xxxhdpi/<base>.png
-	re := regexp.MustCompile("^res/(mipmap|drawable)[^/]*/" + regexp.QuoteMeta(base) + `\.(png|webp|jpg|jpeg)$`)
-	type cand struct {
-		size uint64
-		file *zip.File
+func extractIPAIcon(zr *zip.Reader, idx map[string]*zip.File, appDir string, info ipaInfoPlist) string {
+	var names []string
+	for _, n := range info.Icons.Primary.Files {
+		names = append(names, n+".png", n+"@2x.png", n+"@3x.png")
 	}
-	cands := []cand{}
-	for _, f := range zr.File {
-		name := strings.ToLower(f.Name)
-		if re.MatchString(name) {
-			cands = append(cands, cand{size: f.UncompressedSize64, file: f})
+	for _, n := range append(names, "AppIcon60x60@3x.png", "AppIcon60x60@2x.png", "AppIcon76x76@2x.png") {
+		if s := imageToBase64(readZipLimited(idx[appDir+"/"+n], maxArchiveMemberBytes)); s != "" {
+			return s
 		}
 	}
-	if len(cands) == 0 {
-		return ""
-	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].size > cands[j].size })
-	rc, err := cands[0].file.Open()
-	if err != nil {
-		return ""
-	}
-	b, _ := io.ReadAll(rc)
-	rc.Close()
-	return imageToBase64(b)
-}
-
-func extractIPAIcon(zr *zip.Reader, appDir string, m map[string]interface{}) string {
-	// Try CFBundleIcons > CFBundlePrimaryIcon > CFBundleIconFiles
-	if icons, ok := m["CFBundleIcons"].(map[string]interface{}); ok {
-		if prim, ok := icons["CFBundlePrimaryIcon"].(map[string]interface{}); ok {
-			if files, ok := prim["CFBundleIconFiles"].([]interface{}); ok {
-				cands := []string{}
-				for _, it := range files {
-					if name, ok := it.(string); ok {
-						cands = append(cands,
-							name+".png", name+"@2x.png", name+"@3x.png",
-						)
-					}
-				}
-				if s := findIPAIconByNames(zr, appDir, cands); s != "" {
-					return s
-				}
-			}
-		}
-	}
-	// Fallback: search common names
-	common := []string{"AppIcon60x60@3x.png", "AppIcon60x60@2x.png", "AppIcon76x76@2x.png"}
-	if s := findIPAIconByNames(zr, appDir, common); s != "" {
-		return s
-	}
-	// Last resort: any png containing "appicon" or "icon"
-	cands := []string{}
+	var cands []*zip.File
 	for _, f := range zr.File {
 		if strings.HasPrefix(f.Name, appDir+"/") && strings.HasSuffix(strings.ToLower(f.Name), ".png") {
-			low := strings.ToLower(filepath.Base(f.Name))
-			if strings.Contains(low, "appicon") || strings.HasPrefix(low, "icon") {
-				cands = append(cands, f.Name)
+			if low := strings.ToLower(filepath.Base(f.Name)); strings.Contains(low, "appicon") || strings.HasPrefix(low, "icon") {
+				cands = append(cands, f)
 			}
 		}
 	}
-	sort.Slice(cands, func(i, j int) bool { return len(cands[i]) < len(cands[j]) })
-	for _, name := range cands {
-		if s := readZipImageBase64(zr, name); s != "" {
+	sort.Slice(cands, func(i, j int) bool { return len(cands[i].Name) < len(cands[j].Name) })
+	for _, f := range cands {
+		if s := imageToBase64(readZipLimited(f, maxArchiveMemberBytes)); s != "" {
 			return s
 		}
 	}
 	return ""
 }
 
-func findIPAIconByNames(zr *zip.Reader, appDir string, names []string) string {
-	for _, n := range names {
-		for _, f := range zr.File {
-			if f.Name == appDir+"/"+n {
-				if s := readZipImageBase64(zr, f.Name); s != "" {
-					return s
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func readZipImageBase64(zr *zip.Reader, name string) string {
-	for _, f := range zr.File {
-		if f.Name == name {
-			rc, err := f.Open()
-			if err != nil {
-				return ""
-			}
-			b, _ := io.ReadAll(rc)
-			rc.Close()
-			return imageToBase64(b)
-		}
-	}
-	return ""
-}
-
-// Try to extract AppIcon from Assets.car (Asset Catalog)
-func extractIPAIconFromAssetsCar(zr *zip.Reader, appDir string, m map[string]interface{}) string {
-	// Locate Assets.car inside the .app bundle
-	var car *zip.File
-	for _, f := range zr.File {
-		if f.Name == appDir+"/Assets.car" {
-			car = f
-			break
-		}
-	}
-	if car == nil {
+func extractIPAIconFromAssetsCar(idx map[string]*zip.File, appDir string, info ipaInfoPlist) string {
+	data := readZipLimited(idx[appDir+"/Assets.car"], maxArchiveMemberBytes)
+	if len(data) == 0 {
 		return ""
 	}
-
-	rc, err := car.Open()
-	if err != nil {
-		return ""
-	}
-	defer rc.Close()
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return ""
-	}
-
-	// Build candidate asset names
-	cands := map[string]struct{}{}
-	add := func(s string) {
-		s = strings.TrimSpace(s)
-		if s != "" {
-			cands[s] = struct{}{}
-		}
-	}
-
-	// CFBundleIconName at root
-	if v := getPlistString(m, "CFBundleIconName"); v != "" {
-		add(v)
-	}
-	// CFBundleIcons -> CFBundlePrimaryIcon -> CFBundleIconName / CFBundleIconFiles
-	if icons, ok := m["CFBundleIcons"].(map[string]interface{}); ok {
-		if prim, ok := icons["CFBundlePrimaryIcon"].(map[string]interface{}); ok {
-			if nameAny, ok := prim["CFBundleIconName"]; ok {
-				if s, ok := nameAny.(string); ok {
-					add(s)
-				}
-			}
-			if files, ok := prim["CFBundleIconFiles"].([]interface{}); ok {
-				for _, it := range files {
-					if s, ok := it.(string); ok {
-						// Normalize file-like names to asset set names
-						s = strings.TrimSuffix(s, ".png")
-						s = strings.TrimSuffix(s, "@2x")
-						s = strings.TrimSuffix(s, "@3x")
-						add(s)
-					}
-				}
-			}
-		}
-	}
-	// Common fallbacks
-	add("AppIcon")
-	add("App-Icon")
-	add("AppIcon60x60")
-	add("AppIcon76x76")
-	add("AppIcon83.5x83.5")
-
-	// Open Assets.car with a ReadSeeker
 	ac, err := asset.NewWithReadSeeker(bytes.NewReader(data))
 	if err != nil {
 		return ""
 	}
-	// Try candidates; prefer order of insertion by iterating over keys deterministically
-	for name := range cands {
-		if img, err := ac.Image(name); err == nil && img != nil {
-			var out bytes.Buffer
-			if err := png.Encode(&out, img); err == nil {
-				return "data:image/png;base64," + base64.StdEncoding.EncodeToString(out.Bytes())
+	cands := []string{info.IconName, info.Icons.Primary.Name}
+	for _, s := range info.Icons.Primary.Files {
+		cands = append(cands, strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(s, ".png"), "@2x"), "@3x"))
+	}
+	seen := map[string]struct{}{}
+	for _, name := range append(cands, "AppIcon", "App-Icon", "AppIcon60x60", "AppIcon76x76", "AppIcon83.5x83.5") {
+		if name = strings.TrimSpace(name); name != "" {
+			if _, ok := seen[name]; !ok {
+				seen[name] = struct{}{}
+				if img, err := ac.Image(name); err == nil && img != nil {
+					if s := encodePNGDataURL(img); s != "" {
+						return s
+					}
+				}
 			}
 		}
 	}
 	return ""
 }
 
-// ------------------------------
-// Shared helpers
-// ------------------------------
-
 func imageToBase64(b []byte) string {
-	// Try to decode and re-encode as a standard PNG
-	if img, _, err := image.Decode(bytes.NewReader(b)); err == nil {
-		var out bytes.Buffer
-		if err := png.Encode(&out, img); err == nil {
-			return "data:image/png;base64," + base64.StdEncoding.EncodeToString(out.Bytes())
+	if len(b) == 0 {
+		return ""
+	}
+	if cfg, err := png.DecodeConfig(bytes.NewReader(b)); err == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxIconDim && cfg.Height <= maxIconDim {
+		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b)
+	}
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxIconDim && cfg.Height <= maxIconDim {
+		if img, _, err := image.Decode(bytes.NewReader(b)); err == nil {
+			if s := encodePNGDataURL(img); s != "" {
+				return s
+			}
 		}
 	}
-	// Fallback: label with detected content-type (e.g., image/webp)
-	ct := http.DetectContentType(b)
-	if !strings.HasPrefix(ct, "image/") {
-		ct = "image/png"
-	}
-	return "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(b)
+	return "data:" + safeIconContentType(b) + ";base64," + base64.StdEncoding.EncodeToString(b)
 }
 
-// ------------------------------
-// iOS Provisioning Profile Parsing
-// ------------------------------
+type parsedProvision struct {
+	UUID, Name, AppIDName, AppIDPrefix, TeamID, TeamName, BundleID, Platform, ProfileType string
+	ProvisionsAllDevices                                                                  bool
+	CreationDate, ExpirationDate                                                          time.Time
+	Entitlements                                                                          map[string]any
+	ProvisionedDevices                                                                    []string
+	Certificates                                                                          []CertificateInfo
+}
 
-// extractMobileProvision extracts and parses the embedded.mobileprovision file from an IPA
-func extractMobileProvision(zr *zip.Reader, appDir string) gin.H {
-	// Find embedded.mobileprovision
-	provisionPath := appDir + "/embedded.mobileprovision"
-	var provisionFile *zip.File
-	for _, f := range zr.File {
-		if f.Name == provisionPath {
-			provisionFile = f
-			break
-		}
-	}
-	if provisionFile == nil {
-		return nil
-	}
+type rawProvisionPlist struct {
+	UUID                  string         `plist:"UUID"`
+	Name                  string         `plist:"Name"`
+	AppIDName             string         `plist:"AppIDName"`
+	AppIDPrefix           []string       `plist:"ApplicationIdentifierPrefix"`
+	TeamID                []string       `plist:"TeamIdentifier"`
+	TeamName              string         `plist:"TeamName"`
+	Platform              []string       `plist:"Platform"`
+	ProvisionsAllDevices  bool           `plist:"ProvisionsAllDevices"`
+	CreationDate          time.Time      `plist:"CreationDate"`
+	ExpirationDate        time.Time      `plist:"ExpirationDate"`
+	Entitlements          map[string]any `plist:"Entitlements"`
+	ProvisionedDevices    []string       `plist:"ProvisionedDevices"`
+	DeveloperCertificates [][]byte       `plist:"DeveloperCertificates"`
+}
 
-	rc, err := provisionFile.Open()
-	if err != nil {
-		return nil
-	}
-	data, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		return nil
-	}
-
-	// Extract plist from CMS signed data (find <?xml ... </plist>)
-	plistData := extractPlistFromProvision(data)
+func parseMobileProvisionRaw(raw []byte) *parsedProvision {
+	plistData := extractPlistFromCMS(raw)
 	if plistData == nil {
 		return nil
 	}
-
-	// Parse plist
-	var m map[string]interface{}
-	if _, err := plist.Unmarshal(plistData, &m); err != nil {
+	var r rawProvisionPlist
+	if _, err := plist.Unmarshal(plistData, &r); err != nil {
 		return nil
 	}
-
-	result := gin.H{}
-
-	// Basic profile info
-	if v, ok := m["UUID"].(string); ok {
-		result["uuid"] = v
+	p := &parsedProvision{
+		UUID: r.UUID, Name: r.Name, AppIDName: r.AppIDName, TeamName: r.TeamName,
+		Platform: strings.Join(r.Platform, ", "), ProvisionsAllDevices: r.ProvisionsAllDevices,
+		CreationDate: r.CreationDate, ExpirationDate: r.ExpirationDate, Entitlements: r.Entitlements,
+		ProvisionedDevices: r.ProvisionedDevices,
+		ProfileType:        determineProfileTypeTyped(r.ProvisionsAllDevices, r.Entitlements, len(r.ProvisionedDevices)),
 	}
-	if v, ok := m["Name"].(string); ok {
-		result["name"] = v
+	if len(r.TeamID) > 0 {
+		p.TeamID = r.TeamID[0]
 	}
-	if v, ok := m["AppIDName"].(string); ok {
-		result["app_id_name"] = v
+	if len(r.AppIDPrefix) > 0 {
+		p.AppIDPrefix = r.AppIDPrefix[0]
 	}
-	if v, ok := m["TeamName"].(string); ok {
-		result["team_name"] = v
+	if appID, ok := r.Entitlements["application-identifier"].(string); ok {
+		_, p.BundleID, _ = strings.Cut(appID, ".")
 	}
-
-	// Team ID (first element of TeamIdentifier array)
-	if teams, ok := m["TeamIdentifier"].([]interface{}); ok && len(teams) > 0 {
-		if teamID, ok := teams[0].(string); ok {
-			result["team_id"] = teamID
+	for _, der := range r.DeveloperCertificates {
+		if cert, err := x509.ParseCertificate(der); err == nil {
+			p.Certificates = append(p.Certificates, CertificateInfo{
+				Name: cert.Subject.CommonName, SerialNumber: cert.SerialNumber.Text(16),
+				SHA1: fmt.Sprintf("%X", sha1.Sum(der)), CreationDate: cert.NotBefore.Format(time.RFC3339), ExpiryDate: cert.NotAfter.Format(time.RFC3339),
+			})
 		}
 	}
-
-	// App ID prefix
-	if prefixes, ok := m["ApplicationIdentifierPrefix"].([]interface{}); ok && len(prefixes) > 0 {
-		if prefix, ok := prefixes[0].(string); ok {
-			result["app_id_prefix"] = prefix
-		}
-	}
-
-	// Dates
-	if v, ok := m["CreationDate"].(time.Time); ok {
-		result["creation_date"] = v
-	}
-	if v, ok := m["ExpirationDate"].(time.Time); ok {
-		result["expiration_date"] = v
-	}
-
-	// Platform
-	if platforms, ok := m["Platform"].([]interface{}); ok && len(platforms) > 0 {
-		platStrs := make([]string, 0, len(platforms))
-		for _, p := range platforms {
-			if ps, ok := p.(string); ok {
-				platStrs = append(platStrs, ps)
-			}
-		}
-		result["platform"] = strings.Join(platStrs, ", ")
-	}
-
-	// ProvisionsAllDevices (enterprise profiles)
-	if v, ok := m["ProvisionsAllDevices"].(bool); ok {
-		result["provisions_all_devices"] = v
-	} else {
-		result["provisions_all_devices"] = false
-	}
-
-	// Entitlements
-	if ent, ok := m["Entitlements"].(map[string]interface{}); ok {
-		result["entitlements"] = ent
-		// Extract bundle ID from application-identifier
-		if appID, ok := ent["application-identifier"].(string); ok {
-			// Format: TEAMID.com.example.app
-			if idx := strings.Index(appID, "."); idx > 0 {
-				result["bundle_id"] = appID[idx+1:]
-			}
-		}
-	}
-
-	// Provisioned devices (UDID list)
-	if devices, ok := m["ProvisionedDevices"].([]interface{}); ok {
-		deviceList := make([]string, 0, len(devices))
-		for _, d := range devices {
-			if udid, ok := d.(string); ok {
-				deviceList = append(deviceList, udid)
-			}
-		}
-		result["provisioned_devices"] = deviceList
-		result["device_count"] = len(deviceList)
-	}
-
-	// Determine profile type
-	result["profile_type"] = determineProfileType(m)
-
-	// Parse certificates
-	if certs, ok := m["DeveloperCertificates"].([]interface{}); ok {
-		certInfos := parseDeveloperCertificates(certs)
-		if len(certInfos) > 0 {
-			result["certificates"] = certInfos
-		}
-	}
-
-	return result
+	return p
 }
 
-// extractPlistFromProvision extracts the plist XML from a CMS-signed mobileprovision file
-func extractPlistFromProvision(data []byte) []byte {
-	// Find <?xml and </plist> markers
-	startMarker := []byte("<?xml")
-	endMarker := []byte("</plist>")
-
-	startIdx := bytes.Index(data, startMarker)
-	if startIdx < 0 {
-		return nil
+func (p *parsedProvision) toGinH() gin.H {
+	res := gin.H{"profile_type": p.ProfileType, "provisions_all_devices": p.ProvisionsAllDevices}
+	for k, v := range map[string]string{"uuid": p.UUID, "name": p.Name, "app_id_name": p.AppIDName, "team_name": p.TeamName, "team_id": p.TeamID, "app_id_prefix": p.AppIDPrefix, "platform": p.Platform, "bundle_id": p.BundleID} {
+		if v != "" {
+			res[k] = v
+		}
 	}
-
-	endIdx := bytes.Index(data[startIdx:], endMarker)
-	if endIdx < 0 {
-		return nil
+	if !p.CreationDate.IsZero() {
+		res["creation_date"] = p.CreationDate
 	}
-
-	return data[startIdx : startIdx+endIdx+len(endMarker)]
+	if !p.ExpirationDate.IsZero() {
+		res["expiration_date"] = p.ExpirationDate
+	}
+	if p.Entitlements != nil {
+		res["entitlements"] = p.Entitlements
+	}
+	if len(p.ProvisionedDevices) > 0 {
+		res["provisioned_devices"], res["device_count"] = p.ProvisionedDevices, len(p.ProvisionedDevices)
+	}
+	if len(p.Certificates) > 0 {
+		res["certificates"] = p.Certificates
+	}
+	return res
 }
 
-// determineProfileType determines the type of provisioning profile
-func determineProfileType(m map[string]interface{}) string {
-	// Check for enterprise (In-House) distribution
-	if v, ok := m["ProvisionsAllDevices"].(bool); ok && v {
+func extractPlistFromCMS(data []byte) []byte {
+	start := bytes.Index(data, []byte("<?xml"))
+	if start < 0 {
+		return nil
+	}
+	if end := bytes.Index(data[start:], []byte("</plist>")); end >= 0 {
+		return data[start : start+end+len("</plist>")]
+	}
+	return nil
+}
+
+func determineProfileTypeTyped(allDev bool, ent map[string]any, devCount int) string {
+	switch {
+	case allDev:
 		return "enterprise"
-	}
-
-	// Check entitlements for get-task-allow (development vs distribution)
-	if ent, ok := m["Entitlements"].(map[string]interface{}); ok {
-		if getTaskAllow, ok := ent["get-task-allow"].(bool); ok {
-			if getTaskAllow {
-				return "development"
-			}
-		}
-		// Check for beta-reports-active (TestFlight/App Store)
-		if _, ok := ent["beta-reports-active"]; ok {
-			return "app-store"
-		}
-	}
-
-	// Has device list but not enterprise = ad-hoc
-	if devices, ok := m["ProvisionedDevices"].([]interface{}); ok && len(devices) > 0 {
+	case func() bool { v, _ := ent["get-task-allow"].(bool); return v }():
+		return "development"
+	case devCount > 0:
 		return "ad-hoc"
+	case func() bool { v, _ := ent["beta-reports-active"].(bool); return v }():
+		return "app-store"
+	default:
+		return "distribution"
 	}
-
-	// Default to distribution if no devices and not development
-	return "distribution"
 }
 
-// CertificateInfo holds parsed certificate information
+func determineProfileType(m map[string]any) string {
+	allDev, _ := m["ProvisionsAllDevices"].(bool)
+	ent, _ := m["Entitlements"].(map[string]any)
+	devs, _ := m["ProvisionedDevices"].([]any)
+	return determineProfileTypeTyped(allDev, ent, len(devs))
+}
+
 type CertificateInfo struct {
-	Name         string    `json:"name"`
-	SerialNumber string    `json:"serial_number"`
-	SHA1         string    `json:"sha1"`
-	CreationDate time.Time `json:"creation_date"`
-	ExpiryDate   time.Time `json:"expiry_date"`
-}
-
-// parseDeveloperCertificates parses the DER-encoded certificates from the profile
-func parseDeveloperCertificates(certs []interface{}) []CertificateInfo {
-	var result []CertificateInfo
-
-	for _, c := range certs {
-		certData, ok := c.([]byte)
-		if !ok {
-			continue
-		}
-
-		cert, err := x509.ParseCertificate(certData)
-		if err != nil {
-			continue
-		}
-
-		info := CertificateInfo{
-			Name:         cert.Subject.CommonName,
-			SerialNumber: cert.SerialNumber.Text(16),
-			CreationDate: cert.NotBefore,
-			ExpiryDate:   cert.NotAfter,
-		}
-
-		// Calculate SHA1 fingerprint
-		sha1Sum := sha1Fingerprint(certData)
-		info.SHA1 = sha1Sum
-
-		result = append(result, info)
-	}
-
-	return result
-}
-
-// sha1Fingerprint calculates the SHA1 fingerprint of certificate data
-func sha1Fingerprint(data []byte) string {
-	h := sha1.Sum(data)
-	return fmt.Sprintf("%X", h)
-}
-
-// parseAPKFromPath parses APK metadata from a file path (used by SmartUpload).
-func parseAPKFromPath(path, origFilename string, fileSize int64) (gin.H, error) {
-	var manifestBuf bytes.Buffer
-	xmlEnc := xml.NewEncoder(&manifestBuf)
-	xmlEnc.Indent("", "  ")
-	zipErr, _, manErr := apkparser.ParseApk(path, xmlEnc)
-	if zipErr != nil {
-		return nil, fmt.Errorf("failed to open APK: %w", zipErr)
-	}
-	if manErr != nil {
-		return nil, fmt.Errorf("failed to parse AndroidManifest.xml: %w", manErr)
-	}
-	_ = xmlEnc.Flush()
-
-	pkgName, verName, verCode := "", "", 0
-	minSDK, targetSDK := "", ""
-	appLabel, iconRef := "", ""
-
-	dec := xml.NewDecoder(bytes.NewReader(manifestBuf.Bytes()))
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			name := t.Name.Local
-			if name == "manifest" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "package" {
-						pkgName = a.Value
-					}
-					if a.Name.Local == "versionName" {
-						verName = a.Value
-					}
-					if a.Name.Local == "versionCode" {
-						if n, err := strconv.Atoi(a.Value); err == nil {
-							verCode = n
-						}
-					}
-				}
-			} else if name == "uses-sdk" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "minSdkVersion" {
-						minSDK = a.Value
-					}
-					if a.Name.Local == "targetSdkVersion" {
-						targetSDK = a.Value
-					}
-				}
-			} else if name == "application" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "label" && appLabel == "" {
-						appLabel = a.Value
-					}
-					if a.Name.Local == "icon" && iconRef == "" {
-						iconRef = a.Value
-					}
-					if a.Name.Local == "roundIcon" && iconRef == "" {
-						iconRef = a.Value
-					}
-				}
-			}
-		}
-	}
-
-	res := gin.H{
-		"platform":     "android",
-		"package_name": pkgName,
-		"version_name": verName,
-		"version_code": verCode,
-		"app_name":     appLabel,
-		"file_size":    fileSize,
-		"file_name":    origFilename,
-	}
-	if minSDK != "" {
-		res["min_sdk"] = fmt.Sprintf("Android %s", minSDK)
-	}
-	if targetSDK != "" {
-		res["target_sdk"] = fmt.Sprintf("Android %s", targetSDK)
-	}
-	if iconData, _ := extractAPKIconFromPathCandidates(path, iconRef); iconData != "" {
-		res["icon_base64"] = iconData
-	} else if iconData := extractAPKIconHeuristic(path); iconData != "" {
-		res["icon_base64"] = iconData
-	}
-	if res["app_name"] == "" && pkgName != "" {
-		parts := strings.Split(pkgName, ".")
-		res["app_name"] = strings.Title(parts[len(parts)-1])
-	}
-	return res, nil
-}
-
-// parseIPAFromPath parses IPA metadata from a file path (used by SmartUpload).
-func parseIPAFromPath(path, origFilename string, fileSize int64) (gin.H, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return nil, fmt.Errorf("failed to read IPA: %w", err)
-	}
-
-	var plistFile *zip.File
-	var appDir string
-	for _, f := range zr.File {
-		if strings.HasPrefix(f.Name, "Payload/") && strings.HasSuffix(f.Name, ".app/Info.plist") {
-			plistFile = f
-			appDir = filepath.Dir(f.Name)
-			break
-		}
-	}
-	if plistFile == nil {
-		return nil, fmt.Errorf("Info.plist not found")
-	}
-
-	rc, err := plistFile.Open()
-	if err != nil {
-		return nil, err
-	}
-	plistData, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		return nil, err
-	}
-
-	var m map[string]interface{}
-	if _, err := plist.Unmarshal(plistData, &m); err != nil {
-		return nil, fmt.Errorf("failed to parse Info.plist: %w", err)
-	}
-
-	bundleID := getPlistString(m, "CFBundleIdentifier")
-	version := getPlistString(m, "CFBundleShortVersionString")
-	build := getPlistString(m, "CFBundleVersion")
-	appName := getPlistString(m, "CFBundleDisplayName")
-	if appName == "" {
-		appName = getPlistString(m, "CFBundleName")
-	}
-	minOS := getPlistString(m, "MinimumOSVersion")
-
-	res := gin.H{
-		"platform":  "ios",
-		"bundle_id": bundleID,
-		"version":   version,
-		"build":     build,
-		"app_name":  appName,
-		"min_os":    fmt.Sprintf("iOS %s", minOS),
-		"file_size": fileSize,
-		"file_name": origFilename,
-	}
-
-	if icon := extractIPAIconFromAssetsCar(zr, appDir, m); icon != "" {
-		res["icon_base64"] = icon
-	} else if icon := extractIPAIcon(zr, appDir, m); icon != "" {
-		res["icon_base64"] = icon
-	}
-
-	if profile := extractMobileProvision(zr, appDir); profile != nil {
-		res["provisioning_profile"] = profile
-	}
-
-	return res, nil
+	Name         string `json:"name"`
+	SerialNumber string `json:"serial_number"`
+	SHA1         string `json:"sha1"`
+	CreationDate string `json:"creation_date"`
+	ExpiryDate   string `json:"expiry_date"`
 }

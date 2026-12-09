@@ -4,63 +4,77 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"time"
 
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
-func AutoMigrate(db *gorm.DB) error {
-	err := db.AutoMigrate(
-		&Product{},
-		&Variant{},
-		&App{},
-		&Release{},
-		&AuthToken{},
-		&Event{},
-		&IOSDevice{},
-		&DeviceAppBinding{},
-		&SystemSettings{},
-		&UDIDNonce{},
-		&ProvisioningProfile{},
-	)
+// OpenDB opens SQLite with WAL, busy_timeout, prepared statements, and tuned PRAGMAs.
+func OpenDB(dsn string) (*gorm.DB, error) {
+	lg := logger.New(log.New(os.Stderr, "\r\n", log.LstdFlags), logger.Config{
+		SlowThreshold:             200 * time.Millisecond,
+		LogLevel:                  logger.Warn,
+		IgnoreRecordNotFoundError: true,
+	})
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+		PrepareStmt:            true,
+		SkipDefaultTransaction: true,
+		Logger:                 lg,
+	})
 	if err != nil {
+		return nil, err
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	for _, p := range []string{
+		"PRAGMA busy_timeout = 5000",
+		"PRAGMA synchronous = NORMAL",
+		"PRAGMA temp_store = MEMORY",
+		"PRAGMA cache_size = -64000",
+	} {
+		_ = db.Exec(p).Error
+	}
+	if !strings.Contains(dsn, ":memory:") && !strings.Contains(dsn, "mode=memory") {
+		_ = db.Exec("PRAGMA journal_mode = WAL").Error
+	}
+	return db, nil
+}
+
+func AutoMigrate(db *gorm.DB) error {
+	if err := db.AutoMigrate(
+		&Product{}, &Variant{}, &App{}, &Release{}, &AuthToken{},
+		&Event{}, &IOSDevice{}, &DeviceAppBinding{}, &SystemSettings{},
+		&UDIDNonce{}, &ProvisioningProfile{},
+	); err != nil {
 		return err
 	}
-
 	if err := migrateLegacyApps(db); err != nil {
 		return err
 	}
-
-	// Drop deprecated column if it exists (cleanup after removing bundle_id_prefix)
 	if db.Migrator().HasColumn(&SystemSettings{}, "bundle_id_prefix") {
 		_ = db.Migrator().DropColumn(&SystemSettings{}, "bundle_id_prefix")
 	}
-
-	// Initialize default system settings if not exists
 	var settings SystemSettings
 	if err := db.Where("id = ?", "default").First(&settings).Error; err == gorm.ErrRecordNotFound {
-		settings = SystemSettings{
-			ID:               "default",
-			PrimaryDomain:    "http://localhost:8000",
-			SecondaryDomains: "[]", // Empty JSON array
-			Organization:     "Fenfa Distribution",
-			UpdatedAt:        time.Now(),
-		}
-		if err := db.Create(&settings).Error; err != nil {
-			return err
-		}
+		return db.Create(&SystemSettings{
+			ID: "default", PrimaryDomain: "http://localhost:8000",
+			SecondaryDomains: "[]", Organization: "Fenfa Distribution", UpdatedAt: time.Now(),
+		}).Error
 	}
-
 	return nil
 }
 
 func migrateLegacyApps(db *gorm.DB) error {
 	var apps []App
-	if err := db.Find(&apps).Error; err != nil {
+	if err := db.Find(&apps).Error; err != nil || len(apps) == 0 {
 		return err
 	}
-
 	for _, app := range apps {
 		product, err := ensureLegacyProduct(db, app)
 		if err != nil {
@@ -70,209 +84,118 @@ func migrateLegacyApps(db *gorm.DB) error {
 		if err != nil {
 			return err
 		}
-		if err := backfillLegacyReleaseVariant(db, app.ID, variant.ID); err != nil {
-			return err
-		}
-		if err := backfillLegacyBindings(db, app.ID, variant.ID); err != nil {
-			return err
-		}
-		if err := backfillLegacyNonces(db, app.ID, variant.ID); err != nil {
-			return err
+		for _, m := range []any{&Release{}, &DeviceAppBinding{}, &UDIDNonce{}} {
+			if err := db.Model(m).Where("app_id = ? AND (variant_id = '' OR variant_id IS NULL)", app.ID).
+				Update("variant_id", variant.ID).Error; err != nil {
+				return err
+			}
 		}
 	}
-
 	return nil
 }
 
 func ensureLegacyProduct(db *gorm.DB, app App) (Product, error) {
-	legacyID := app.ID
-	productName := legacyProductName(app)
-
 	var product Product
-	err := db.Where("legacy_app_id = ?", legacyID).First(&product).Error
+	err := db.Where("legacy_app_id = ?", app.ID).First(&product).Error
 	if err == nil {
-		updates := map[string]interface{}{
-			"name":      productName,
-			"icon_path": app.IconPath,
-			"published": app.Published,
-		}
 		if product.Slug == "" {
-			updates["slug"] = nextProductSlug(db, app.Name, app.ID)
-		}
-		if updateErr := db.Model(&product).Updates(updates).Error; updateErr != nil {
-			return Product{}, updateErr
-		}
-		if reloadErr := db.Where("id = ?", product.ID).First(&product).Error; reloadErr != nil {
-			return Product{}, reloadErr
+			product.Slug = nextProductSlug(db, app.Name, app.ID)
+			if err := db.Model(&product).Update("slug", product.Slug).Error; err != nil {
+				return Product{}, err
+			}
 		}
 		return product, nil
 	}
-	if err != nil && err != gorm.ErrRecordNotFound {
+	if err != gorm.ErrRecordNotFound {
 		return Product{}, err
 	}
-
+	legacyID := app.ID
 	product = Product{
-		ID:          "prd_" + randHexN(8),
-		Slug:        nextProductSlug(db, app.Name, app.ID),
-		Name:        productName,
-		IconPath:    app.IconPath,
-		Published:   app.Published,
-		LegacyAppID: &legacyID,
+		ID: "prd_" + randHexN(8), Slug: nextProductSlug(db, app.Name, app.ID),
+		Name:     firstNonEmpty(app.Name, app.BundleID, app.ApplicationID, app.ID),
+		IconPath: app.IconPath, Published: app.Published, LegacyAppID: &legacyID,
 	}
-
-	return product, db.Create(&product).Error
+	if err := db.Select("*").Create(&product).Error; err != nil {
+		return Product{}, err
+	}
+	if !app.Published {
+		product.Published = false
+		return product, db.Model(&product).Update("published", false).Error
+	}
+	return product, nil
 }
 
 func ensureLegacyVariant(db *gorm.DB, product Product, app App) (Variant, error) {
-	legacyID := app.ID
-	displayName := legacyVariantDisplayName(app, product)
-
 	var variant Variant
-	err := db.Where("legacy_app_id = ?", legacyID).First(&variant).Error
+	err := db.Where("legacy_app_id = ?", app.ID).First(&variant).Error
 	if err == nil {
-		updates := map[string]interface{}{
-			"product_id":     product.ID,
-			"platform":       app.Platform,
-			"identifier":     legacyIdentifier(app),
-			"display_name":   displayName,
-			"published":      app.Published,
-			"installer_type": installerTypeForPlatform(app.Platform),
-		}
-		if updateErr := db.Model(&variant).Updates(updates).Error; updateErr != nil {
-			return Variant{}, updateErr
-		}
-		if reloadErr := db.Where("id = ?", variant.ID).First(&variant).Error; reloadErr != nil {
-			return Variant{}, reloadErr
-		}
 		return variant, nil
 	}
-	if err != nil && err != gorm.ErrRecordNotFound {
+	if err != gorm.ErrRecordNotFound {
 		return Variant{}, err
 	}
-
+	legacyID := app.ID
+	ident := firstNonEmpty(app.BundleID, app.ApplicationID, app.ID)
 	variant = Variant{
-		ID:            "var_" + randHexN(8),
-		ProductID:     product.ID,
-		Platform:      app.Platform,
-		Identifier:    legacyIdentifier(app),
-		DisplayName:   displayName,
-		InstallerType: installerTypeForPlatform(app.Platform),
-		Published:     app.Published,
-		LegacyAppID:   &legacyID,
+		ID: "var_" + randHexN(8), ProductID: product.ID, Platform: app.Platform,
+		Identifier: ident, DisplayName: firstNonEmpty(app.Name, product.Name, ident),
+		InstallerType: installerTypeForPlatform(app.Platform), Published: app.Published, LegacyAppID: &legacyID,
 	}
-
-	return variant, db.Create(&variant).Error
+	if err := db.Select("*").Create(&variant).Error; err != nil {
+		return Variant{}, err
+	}
+	if !app.Published {
+		variant.Published = false
+		return variant, db.Model(&variant).Update("published", false).Error
+	}
+	return variant, nil
 }
 
-func backfillLegacyReleaseVariant(db *gorm.DB, appID, variantID string) error {
-	return db.Model(&Release{}).
-		Where("app_id = ? AND (variant_id = '' OR variant_id IS NULL)", appID).
-		Update("variant_id", variantID).Error
-}
-
-func backfillLegacyBindings(db *gorm.DB, appID, variantID string) error {
-	return db.Model(&DeviceAppBinding{}).
-		Where("app_id = ? AND (variant_id = '' OR variant_id IS NULL)", appID).
-		Update("variant_id", variantID).Error
-}
-
-func backfillLegacyNonces(db *gorm.DB, appID, variantID string) error {
-	return db.Model(&UDIDNonce{}).
-		Where("app_id = ? AND (variant_id = '' OR variant_id IS NULL)", appID).
-		Update("variant_id", variantID).Error
-}
-
-func legacyIdentifier(app App) string {
-	if app.BundleID != "" {
-		return app.BundleID
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
 	}
-	if app.ApplicationID != "" {
-		return app.ApplicationID
-	}
-	return app.ID
-}
-
-func legacyProductName(app App) string {
-	if app.Name != "" {
-		return app.Name
-	}
-	if app.BundleID != "" {
-		return app.BundleID
-	}
-	if app.ApplicationID != "" {
-		return app.ApplicationID
-	}
-	return app.ID
-}
-
-func legacyVariantDisplayName(app App, product Product) string {
-	if app.Name != "" {
-		return app.Name
-	}
-	if product.Name != "" {
-		return product.Name
-	}
-	return legacyIdentifier(app)
+	return ""
 }
 
 func installerTypeForPlatform(platform string) string {
-	switch strings.ToLower(platform) {
-	case "ios":
-		return "ipa"
-	case "android":
-		return "apk"
-	case "macos":
-		return "dmg"
-	case "windows":
-		return "exe"
-	case "linux":
-		return "appimage"
-	default:
-		return ""
-	}
+	return map[string]string{"ios": "ipa", "android": "apk", "macos": "dmg", "windows": "exe", "linux": "appimage"}[strings.ToLower(platform)]
 }
 
 func nextProductSlug(db *gorm.DB, name, fallback string) string {
-	base := slugify(name)
-	if base == "" {
-		base = slugify(fallback)
+	base := firstNonEmpty(slugify(name), slugify(fallback), "product")
+	var existing []string
+	db.Model(&Product{}).Where("slug = ? OR slug LIKE ?", base, base+"-%").Pluck("slug", &existing)
+	used := make(map[string]struct{}, len(existing))
+	for _, s := range existing {
+		used[s] = struct{}{}
 	}
-	if base == "" {
-		base = "product"
+	if _, ok := used[base]; !ok {
+		return base
 	}
-
-	slug := base
 	for i := 2; ; i++ {
-		var count int64
-		db.Model(&Product{}).Where("slug = ?", slug).Count(&count)
-		if count == 0 {
-			return slug
+		cand := fmt.Sprintf("%s-%d", base, i)
+		if _, ok := used[cand]; !ok {
+			return cand
 		}
-		slug = fmt.Sprintf("%s-%d", base, i)
 	}
 }
 
 func slugify(raw string) string {
 	raw = strings.ToLower(strings.TrimSpace(raw))
-	if raw == "" {
-		return ""
-	}
-
 	var b strings.Builder
 	lastDash := false
 	for _, r := range raw {
-		isAlphaNum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
-		if isAlphaNum {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 			lastDash = false
-			continue
-		}
-		if !lastDash {
+		} else if !lastDash {
 			b.WriteByte('-')
 			lastDash = true
 		}
 	}
-
 	return strings.Trim(b.String(), "-")
 }
 

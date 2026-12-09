@@ -1,0 +1,156 @@
+package handlers
+
+import (
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/openprx/fenfa/internal/config"
+	"github.com/openprx/fenfa/internal/server/middleware"
+	"github.com/openprx/fenfa/internal/store"
+)
+
+func Healthz(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		sqlDB, err := db.DB()
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			return
+		}
+		if err := sqlDB.Ping(); err != nil {
+			errJSON(c, http.StatusServiceUnavailable, "DB_DOWN", err.Error())
+			return
+		}
+		okJSON(c, http.StatusOK, gin.H{"status": "ok"})
+	}
+}
+
+func WhoAmI(cfg *config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		scopes := middleware.TokenScopes(cfg, c.GetHeader("X-Auth-Token"))
+		scope := "upload"
+		if len(scopes) == 2 {
+			scope = "admin"
+		}
+		okJSON(c, http.StatusOK, gin.H{"scope": scope, "scopes": scopes})
+	}
+}
+
+func AppIcon(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("appID")
+		serveCachedIcon(c, db, "icon:a:"+id, func() (string, bool) {
+			var app store.App
+			if db.Select("id, icon_path, published").Where("id = ?", id).First(&app).Error != nil || !app.Published {
+				return "", false
+			}
+			return coalesceFirstNonEmpty(app.IconPath, filepath.ToSlash(filepath.Join("uploads", app.ID, "icon.png"))), true
+		})
+	}
+}
+
+func ProductIcon(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("productID")
+		serveCachedIcon(c, db, "icon:p:"+id, func() (string, bool) {
+			var p store.Product
+			if db.Select("id, icon_path, published").Where("id = ?", id).First(&p).Error != nil || !p.Published {
+				return "", false
+			}
+			return coalesceFirstNonEmpty(p.IconPath, filepath.ToSlash(filepath.Join("uploads", p.ID, "icon.png"))), true
+		})
+	}
+}
+
+func serveCachedIcon(c *gin.Context, db *gorm.DB, key string, resolve func() (string, bool)) {
+	ci, ok := cacheGet[cachedIcon](db, key)
+	if !ok {
+		iconPath, found := resolve()
+		if !found {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		b, err := os.ReadFile(iconPath)
+		if err != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		ci = cachedIcon{data: b, contentType: safeIconContentType(b), etag: sha256ETag(b)}
+		cachePut(db, key, ci)
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "public, max-age=300")
+	c.Header("ETag", ci.etag)
+	if c.GetHeader("If-None-Match") == ci.etag {
+		c.Status(http.StatusNotModified)
+		return
+	}
+	c.Data(http.StatusOK, ci.contentType, ci.data)
+}
+
+func safeContentDisposition(filename string) string {
+	base := filepath.Base(filename)
+	if base == "" || base == "." || base == "/" {
+		base = "download"
+	}
+	if v := mime.FormatMediaType("attachment", map[string]string{"filename": base}); v != "" {
+		return v
+	}
+	return "attachment"
+}
+
+func Download(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var rel store.Release
+		if db.Where("id = ?", c.Param("releaseID")).First(&rel).Error != nil {
+			errJSON(c, http.StatusNotFound, "NOT_FOUND", "release not found")
+			return
+		}
+		if ctx, err := loadReleaseVariantContext(db, rel); err == nil {
+			if !ctx.Product.Published || !ctx.Variant.Published {
+				errJSON(c, http.StatusNotFound, "NOT_FOUND", "variant not published")
+				return
+			}
+		} else if rel.AppID != "" {
+			var app store.App
+			if db.Where("id = ?", rel.AppID).First(&app).Error != nil || !app.Published {
+				errJSON(c, http.StatusNotFound, "NOT_FOUND", "app not published")
+				return
+			}
+		} else {
+			errJSON(c, http.StatusNotFound, "NOT_FOUND", "variant not found")
+			return
+		}
+
+		recordDownload := func() {
+			_ = db.Transaction(func(tx *gorm.DB) error {
+				_ = tx.Model(&rel).UpdateColumn("download_count", gorm.Expr("download_count + 1")).Error
+				return tx.Create(&store.Event{Type: "download", AppID: rel.AppID, VariantID: rel.VariantID, ReleaseID: rel.ID, IP: c.ClientIP(), UA: c.Request.UserAgent()}).Error
+			})
+		}
+		if strings.HasPrefix(rel.StoragePath, "s3://") {
+			settings, _ := getCachedSettings(db)
+			if settings.S3PublicURL == "" {
+				errJSON(c, http.StatusNotFound, "NOT_FOUND", "S3 public URL not configured")
+				return
+			}
+			recordDownload()
+			c.Redirect(http.StatusFound, strings.TrimRight(settings.S3PublicURL, "/")+"/"+strings.TrimPrefix(rel.StoragePath, "s3://"))
+			return
+		}
+		if _, err := os.Stat(rel.StoragePath); err != nil {
+			errJSON(c, http.StatusNotFound, "NOT_FOUND", "file missing")
+			return
+		}
+		c.Header("Content-Type", contentTypeForExt(coalesceFirstNonEmpty(rel.FileExt, detectFileExt(rel.StoragePath))))
+		c.Header("Content-Disposition", safeContentDisposition(rel.StoragePath))
+		c.Header("Cache-Control", "no-transform")
+		recordDownload()
+		c.File(rel.StoragePath)
+	}
+}

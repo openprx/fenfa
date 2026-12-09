@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"crypto/subtle"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -8,7 +9,26 @@ import (
 	"github.com/openprx/fenfa/internal/config"
 )
 
-// RequireToken checks X-Auth-Token header against config tokens by scope
+var (
+	adminScopes  = []string{"upload", "admin"}
+	uploadScopes = []string{"upload"}
+)
+
+func matchAnyToken(list []string, token string) bool {
+	if token == "" {
+		return false
+	}
+	tb := []byte(token)
+	matched := 0
+	for _, t := range list {
+		if t != "" && subtle.ConstantTimeCompare([]byte(t), tb) == 1 {
+			matched = 1
+		}
+	}
+	return matched == 1
+}
+
+// RequireToken checks X-Auth-Token header against config tokens by scope.
 func RequireToken(cfg *config.Config, scope string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := c.GetHeader("X-Auth-Token")
@@ -21,14 +41,11 @@ func RequireToken(cfg *config.Config, scope string) gin.HandlerFunc {
 			return
 		}
 		scopes := TokenScopes(cfg, token)
-		primaryScope := "upload"
-		for _, s := range scopes {
-			if s == "admin" {
-				primaryScope = "admin"
-				break
-			}
+		primary := "upload"
+		if len(scopes) == 2 {
+			primary = "admin"
 		}
-		c.Set("token_scope", primaryScope)
+		c.Set("token_scope", primary)
 		c.Set("token_scopes", scopes)
 		c.Next()
 	}
@@ -36,50 +53,26 @@ func RequireToken(cfg *config.Config, scope string) gin.HandlerFunc {
 
 // TokenScopes returns the scopes granted to token ("upload", "admin").
 func TokenScopes(cfg *config.Config, token string) []string {
-	if token == "" {
-		return nil
+	if matchAnyToken(cfg.Auth.AdminTokens, token) {
+		return adminScopes
 	}
-	isAdmin := false
-	for _, t := range cfg.Auth.AdminTokens {
-		if t == token {
-			isAdmin = true
-			break
-		}
-	}
-	if isAdmin {
-		return []string{"upload", "admin"}
-	}
-	for _, t := range cfg.Auth.UploadTokens {
-		if t == token {
-			return []string{"upload"}
-		}
+	if matchAnyToken(cfg.Auth.UploadTokens, token) {
+		return uploadScopes
 	}
 	return nil
 }
 
+// allowedScope fails closed for any scope outside {"admin", "upload"}.
 func allowedScope(cfg *config.Config, scope, token string) bool {
 	if token == "" {
 		return false
 	}
-	// Admin scope: only admin tokens
-	if scope == "admin" {
-		for _, t := range cfg.Auth.AdminTokens {
-			if t == token {
-				return true
-			}
-		}
+	switch scope {
+	case "admin":
+		return matchAnyToken(cfg.Auth.AdminTokens, token)
+	case "upload":
+		return matchAnyToken(cfg.Auth.UploadTokens, token) || matchAnyToken(cfg.Auth.AdminTokens, token)
+	default:
 		return false
 	}
-	// Other scopes (e.g., upload): allow either upload tokens or admin tokens
-	for _, t := range cfg.Auth.UploadTokens {
-		if t == token {
-			return true
-		}
-	}
-	for _, t := range cfg.Auth.AdminTokens {
-		if t == token {
-			return true
-		}
-	}
-	return false
 }

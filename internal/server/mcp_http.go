@@ -15,16 +15,14 @@ import (
 )
 
 func mcpHTTPHandler(db *gorm.DB, cfg *config.Config) http.Handler {
-	server := handlers.NewMCPServer(db, cfg)
-	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
-		Stateless:           true,
-		JSONResponse:        true,
-		MaxRequestBodyBytes: 1 << 20,
-		// A local reverse proxy may preserve the external Host. The wrapper below
-		// enforces an explicit host allowlist on both local and remote connections.
+	srv := handlers.NewMCPServer(db, cfg)
+	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+		Stateless:                  true,
+		JSONResponse:               true,
+		MaxRequestBodyBytes:        1 << 20,
 		DisableLocalhostProtection: true,
 	})
-	primary, _ := url.Parse(cfg.GetPrimaryDomain()) // validated by config.Load when MCP is enabled
+	primary, _ := url.Parse(cfg.GetPrimaryDomain())
 	origin := primary.Scheme + "://" + primary.Host
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hostname := (&url.URL{Host: r.Host}).Hostname()
@@ -32,24 +30,21 @@ func mcpHTTPHandler(db *gorm.DB, cfg *config.Config) http.Handler {
 			http.Error(w, "untrusted MCP host", http.StatusForbidden)
 			return
 		}
-		if values := r.Header.Values("Origin"); len(values) != 0 && (len(values) != 1 || !strings.EqualFold(values[0], origin)) {
+		if vals := r.Header.Values("Origin"); len(vals) != 0 && (len(vals) != 1 || !strings.EqualFold(vals[0], origin)) {
 			http.Error(w, "untrusted MCP origin", http.StatusForbidden)
 			return
 		}
-
 		auth, legacy := r.Header.Values("Authorization"), r.Header.Values("X-Auth-Token")
 		if len(auth)+len(legacy) > 1 {
 			http.Error(w, "use one authentication header", http.StatusBadRequest)
 			return
 		}
 		var token string
-		switch {
-		case len(legacy) == 1:
+		if len(legacy) == 1 {
 			token = legacy[0]
-		case len(auth) == 1:
-			scheme, value, _ := strings.Cut(auth[0], " ")
-			if strings.EqualFold(scheme, "Bearer") {
-				token = strings.TrimSpace(value)
+		} else if len(auth) == 1 {
+			if scheme, val, _ := strings.Cut(auth[0], " "); strings.EqualFold(scheme, "Bearer") {
+				token = strings.TrimSpace(val)
 			}
 		}
 		scopes := middleware.TokenScopes(cfg, token)

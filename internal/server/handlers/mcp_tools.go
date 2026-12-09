@@ -72,22 +72,19 @@ type mcpInspectOutput struct {
 	Variants []mcpInspectVariant `json:"variants"`
 }
 
-// NewMCPServer exposes the product lifecycle to authenticated remote agents.
 func NewMCPServer(db *gorm.DB, cfg *config.Config) *mcp.Server {
-	tools := &mcpProductTools{db: db, cfg: cfg}
-	server := mcp.NewServer(&mcp.Implementation{Name: "fenfa", Title: "Fenfa Distribution", Version: "1"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}})
-	mcp.AddTool(server, &mcp.Tool{Name: "fenfa_create_product", Description: "Create a new unpublished product. An occupied slug receives a numeric suffix; use the returned slug."}, tools.create)
-	mcp.AddTool(server, &mcp.Tool{Name: "fenfa_ensure_variant", Description: "Find or create a platform variant keyed by platform, architecture, installer type, and identifier. Use the returned ID to upload an artifact with the Fenfa CLI.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, tools.ensureVariant)
-	mcp.AddTool(server, &mcp.Tool{Name: "fenfa_inspect_product", Description: "Inspect a product, including empty variants and versioned release links.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, tools.inspect)
-	mcp.AddTool(server, &mcp.Tool{Name: "fenfa_publish_product", Description: "Make the product's enabled variants publicly accessible and return its installation page.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, tools.publish)
-	return server
+	t := &mcpProductTools{db: db, cfg: cfg}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "fenfa", Title: "Fenfa Distribution", Version: "1"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}})
+	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_create_product", Description: "Create a new unpublished product. An occupied slug receives a numeric suffix; use the returned slug."}, t.create)
+	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_ensure_variant", Description: "Find or create a platform variant keyed by platform, architecture, installer type, and identifier. Use the returned ID to upload an artifact with the Fenfa CLI.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, t.ensureVariant)
+	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_inspect_product", Description: "Inspect a product, including empty variants and versioned release links.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, t.inspect)
+	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_publish_product", Description: "Make the product's enabled variants publicly accessible and return its installation page.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, t.publish)
+	return srv
 }
 
 type mcpProductTools struct {
-	db  *gorm.DB
-	cfg *config.Config
-	// SQLite allows only one writer. Serialize concurrent MCP read-then-create
-	// operations so two build jobs cannot both try to upgrade a read transaction.
+	db       *gorm.DB
+	cfg      *config.Config
 	createMu sync.Mutex
 }
 
@@ -98,72 +95,63 @@ func (t *mcpProductTools) create(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 	db := t.db.WithContext(ctx)
 	t.createMu.Lock()
-	product, err := createAdminProduct(db, adminProductInput{Name: name, Slug: in.Slug, Description: &in.Description}, false)
+	p, err := createAdminProduct(db, adminProductInput{Name: name, Slug: in.Slug, Description: &in.Description}, false)
 	t.createMu.Unlock()
 	if err != nil {
 		return nil, mcpProductReceipt{}, err
 	}
-	return nil, productReceipt(publicDomainsForRequest(db, t.cfg, nil), product), nil
+	return nil, productReceipt(publicDomainsForRequest(db, t.cfg, nil), p), nil
 }
 
 func (t *mcpProductTools) ensureVariant(ctx context.Context, _ *mcp.CallToolRequest, in mcpEnsureVariantInput) (*mcp.CallToolResult, mcpVariantOutput, error) {
 	input := adminVariantInput{
-		Platform:      strings.ToLower(strings.TrimSpace(in.Platform)),
-		Arch:          strings.ToLower(strings.TrimSpace(in.Arch)),
-		InstallerType: strings.ToLower(strings.TrimSpace(in.InstallerType)),
-		Identifier:    strings.TrimSpace(in.Identifier),
-		DisplayName:   strings.TrimSpace(in.DisplayName),
-		MinOS:         strings.TrimSpace(in.MinOS),
+		Platform: strings.ToLower(strings.TrimSpace(in.Platform)), Arch: strings.ToLower(strings.TrimSpace(in.Arch)),
+		InstallerType: strings.ToLower(strings.TrimSpace(in.InstallerType)), Identifier: strings.TrimSpace(in.Identifier),
+		DisplayName: strings.TrimSpace(in.DisplayName), MinOS: strings.TrimSpace(in.MinOS),
 	}
-	switch input.Platform {
-	case "ios", "android", "macos", "windows", "linux":
-	default:
+	if !isValidPlatform(input.Platform) {
 		return nil, mcpVariantOutput{}, errors.New("platform must be ios, android, macos, windows, or linux")
 	}
-	var variant store.Variant
+	var v store.Variant
 	t.createMu.Lock()
 	defer t.createMu.Unlock()
 	err := t.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		product, err := findMCPProduct(tx, in.Product)
+		p, err := findMCPProduct(tx, in.Product)
 		if err != nil {
 			return err
 		}
-		err = tx.Where("product_id = ? AND lower(platform) = ?", product.ID, input.Platform).
-			Where("lower(COALESCE(arch, '')) = ? AND lower(COALESCE(installer_type, '')) = ?", input.Arch, input.InstallerType).
-			Where("COALESCE(identifier, '') = ?", input.Identifier).
-			Order("created_at asc, id asc").First(&variant).Error
+		err = tx.Where("product_id = ? AND lower(platform) = ? AND lower(COALESCE(arch, '')) = ? AND lower(COALESCE(installer_type, '')) = ? AND COALESCE(identifier, '') = ?",
+			p.ID, input.Platform, input.Arch, input.InstallerType, input.Identifier).
+			Order("created_at asc, id asc").First(&v).Error
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		variant, err = createAdminVariant(tx, product, input, true)
+		v, err = createAdminVariant(tx, p, input, true)
 		return err
 	})
 	if err != nil {
 		return nil, mcpVariantOutput{}, err
 	}
-	return nil, variantOutput(variant), nil
+	return nil, variantOutput(v), nil
 }
 
 func (t *mcpProductTools) inspect(ctx context.Context, _ *mcp.CallToolRequest, in mcpProductInput) (*mcp.CallToolResult, mcpInspectOutput, error) {
 	db := t.db.WithContext(ctx)
-	product, err := findMCPProduct(db, in.Product)
+	p, err := findMCPProduct(db, in.Product)
 	if err != nil {
 		return nil, mcpInspectOutput{}, err
 	}
-	variants, releases, err := adminVariantsAndReleases(db, product.ID)
+	variants, releases, _, err := loadProductTree(db, p.ID, false)
 	if err != nil {
 		return nil, mcpInspectOutput{}, err
 	}
 	domains := publicDomainsForRequest(db, t.cfg, nil)
-	out := mcpInspectOutput{Product: productReceipt(domains, product), Variants: make([]mcpInspectVariant, 0, len(variants))}
-	for _, variant := range variants {
-		item := mcpInspectVariant{mcpVariantOutput: variantOutput(variant), Releases: []mcpReleaseOutput{}}
-		for _, release := range releases[variant.ID] {
-			actions := releaseActions(productPathKey(product), variant.Platform, domains, release.ID)
-			item.Releases = append(item.Releases, mcpReleaseOutput{
-				ID: release.ID, Version: release.Version, Build: release.Build,
-				DownloadURL: actions.Download, ReleaseURL: actions.ReleasePage, IOSInstallURL: actions.IOSInstall,
-			})
+	out := mcpInspectOutput{Product: productReceipt(domains, p), Variants: make([]mcpInspectVariant, 0, len(variants))}
+	for _, v := range variants {
+		item := mcpInspectVariant{mcpVariantOutput: variantOutput(v), Releases: []mcpReleaseOutput{}}
+		for _, r := range releases[v.ID] {
+			a := releaseActions(productPathKey(p), v.Platform, domains, r.ID)
+			item.Releases = append(item.Releases, mcpReleaseOutput{ID: r.ID, Version: r.Version, Build: r.Build, DownloadURL: a.Download, ReleaseURL: a.ReleasePage, IOSInstallURL: a.IOSInstall})
 		}
 		out.Variants = append(out.Variants, item)
 	}
@@ -172,34 +160,31 @@ func (t *mcpProductTools) inspect(ctx context.Context, _ *mcp.CallToolRequest, i
 
 func (t *mcpProductTools) publish(ctx context.Context, _ *mcp.CallToolRequest, in mcpProductInput) (*mcp.CallToolResult, mcpProductReceipt, error) {
 	db := t.db.WithContext(ctx)
-	product, err := findMCPProduct(db, in.Product)
+	p, err := findMCPProduct(db, in.Product)
 	if err != nil {
 		return nil, mcpProductReceipt{}, err
 	}
-	if !product.Published {
-		if err := updateAdminProduct(db, &product, map[string]any{"published": true}); err != nil {
+	if !p.Published {
+		if err := updateAdminProduct(db, &p, map[string]any{"published": true}); err != nil {
 			return nil, mcpProductReceipt{}, err
 		}
 	}
-	return nil, productReceipt(publicDomainsForRequest(db, t.cfg, nil), product), nil
+	return nil, productReceipt(publicDomainsForRequest(db, t.cfg, nil), p), nil
 }
 
 func findMCPProduct(db *gorm.DB, key string) (store.Product, error) {
 	if strings.TrimSpace(key) == "" {
 		return store.Product{}, errors.New("product ID or slug is required")
 	}
-	product, err := findAdminProduct(db, key)
+	p, err := findAdminProduct(db, key)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return store.Product{}, errors.New("product not found")
 	}
-	return product, err
+	return p, err
 }
 
-func productReceipt(domains publicDomains, product store.Product) mcpProductReceipt {
-	return mcpProductReceipt{
-		ID: product.ID, Slug: product.Slug, Name: product.Name, Published: product.Published,
-		PageURL: domains.Primary + "/products/" + productPathKey(product),
-	}
+func productReceipt(domains publicDomains, p store.Product) mcpProductReceipt {
+	return mcpProductReceipt{ID: p.ID, Slug: p.Slug, Name: p.Name, Published: p.Published, PageURL: domains.Primary + "/products/" + productPathKey(p)}
 }
 
 func variantOutput(v store.Variant) mcpVariantOutput {
