@@ -1,4 +1,4 @@
-import type { AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ReleaseUpdateInput, SystemSettings, VariantOption } from '../types'
+import type { AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ReleaseUpdateInput, SystemSettings, VariantOption, WhoAmI } from '../types'
 
 const TOKEN_KEY = 'fenfa_admin_token'
 export const AUTH_ERROR_EVENT = 'fenfa:auth-error'
@@ -119,6 +119,12 @@ export const listEvents = (f: EventFilters = {}) => {
   if (f.offset) q.set('offset', String(f.offset))
   return api<{ items: EventItem[]; total: number }>(`/admin/api/events?${q}`)
 }
+
+export const whoAmI = () => api<WhoAmI>('/api/whoami')
+export const listTokens = async (): Promise<AccessToken[]> => (await api<{ items: AccessToken[] }>('/admin/api/tokens')).items || []
+export const createToken = (input: { name: string; product_ids: string[] }) => jsonReq<{ token: AccessToken }>('/admin/api/tokens', 'POST', input)
+export const updateToken = (id: string, input: { name?: string; product_ids?: string[] }) => jsonReq<{ token: AccessToken }>(`/admin/api/tokens/${enc(id)}`, 'PUT', input)
+export const deleteToken = (id: string) => jsonReq<void>(`/admin/api/tokens/${enc(id)}`, 'DELETE')
 
 export const getSettings = () => api<SystemSettings>('/admin/api/settings')
 export const updateSettings = (input: Record<string, unknown>) => jsonReq<SystemSettings>('/admin/api/settings', 'PUT', input)

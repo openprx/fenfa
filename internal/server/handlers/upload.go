@@ -29,6 +29,7 @@ import (
 
 	"github.com/openprx/fenfa/internal/config"
 	s3client "github.com/openprx/fenfa/internal/s3"
+	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -47,6 +48,10 @@ func parseUploadFormTarget(c *gin.Context, db *gorm.DB) (uploadTarget, *multipar
 		return uploadTarget{}, nil, "", false
 	}
 	target, err := loadUploadTarget(db, vid)
+	// Configured upload tokens may target any variant; personal tokens only their products.
+	if p := middleware.PrincipalFrom(c); err == nil && p.TokenID != "" && !p.CanAccessProduct(target.Product.ID) {
+		err = errors.New("variant not found")
+	}
 	if err != nil {
 		errJSON(c, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		return uploadTarget{}, nil, "", false

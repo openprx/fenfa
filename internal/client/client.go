@@ -421,6 +421,34 @@ func (c *Client) ExportCSV(ctx context.Context, kind string, params url.Values, 
 	return err
 }
 
+func (c *Client) ListTokens(ctx context.Context) ([]AccessToken, error) {
+	var w struct {
+		Items []AccessToken `json:"items"`
+	}
+	return w.Items, c.doJSON(ctx, http.MethodGet, "/admin/api/tokens", nil, nil, &w)
+}
+func (c *Client) CreateToken(ctx context.Context, in AccessTokenInput) (*AccessToken, error) {
+	w, err := doReq[struct {
+		Token AccessToken `json:"token"`
+	}](c, ctx, http.MethodPost, "/admin/api/tokens", nil, in)
+	if err != nil {
+		return nil, err
+	}
+	return &w.Token, nil
+}
+func (c *Client) UpdateToken(ctx context.Context, id string, in AccessTokenInput) (*AccessToken, error) {
+	w, err := doReq[struct {
+		Token AccessToken `json:"token"`
+	}](c, ctx, http.MethodPut, "/admin/api/tokens/"+url.PathEscape(id), nil, in)
+	if err != nil {
+		return nil, err
+	}
+	return &w.Token, nil
+}
+func (c *Client) DeleteToken(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/admin/api/tokens/"+url.PathEscape(id), nil, nil, nil)
+}
+
 func (c *Client) GetSettings(ctx context.Context) (*SystemSettings, error) {
 	return doReq[SystemSettings](c, ctx, http.MethodGet, "/admin/api/settings", nil, nil)
 }

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { FeedbackProvider } from './components/Feedback'
-import { AUTH_ERROR_EVENT, clearToken, getToken, listProducts } from './lib/api'
+import { AUTH_ERROR_EVENT, clearToken, getToken, listProducts, whoAmI } from './lib/api'
 import { joinClasses } from './lib/format'
 import { parseRoute, useHashRoute } from './lib/router'
 import { DeviceSettingsPage } from './pages/DeviceSettingsPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { LoginPage } from './pages/LoginPage'
+import { TokensPage } from './pages/TokensPage'
 import { WorkbenchPage } from './pages/WorkbenchPage'
 import type { ProductSummary } from './types'
 
@@ -15,6 +16,8 @@ export function App() {
   const [notice, setNotice] = useState('')
   const [products, setProducts] = useState<ProductSummary[]>([])
   const [loading, setLoading] = useState(false)
+  // Personal tokens only manage their products; device, settings, and token pages need an admin token.
+  const [isAdmin, setIsAdmin] = useState(false)
 
   const reload = useCallback(async () => {
     if (!getToken()) return
@@ -23,6 +26,7 @@ export function App() {
   }, [])
 
   useEffect(() => { if (authed) void reload().catch(() => undefined) }, [authed, reload])
+  useEffect(() => { if (authed) whoAmI().then((w) => setIsAdmin(w.scope === 'admin')).catch(() => setIsAdmin(false)) }, [authed])
   useEffect(() => {
     const onErr = () => { clearToken(); setAuthed(false); setProducts([]); setNotice('登录已失效，请重新输入管理员 Token。') }
     window.addEventListener(AUTH_ERROR_EVENT, onErr)
@@ -45,7 +49,8 @@ export function App() {
   }
 
   const productsActive = route.name === 'products' || route.name === 'product'
-  const devicesActive = route.name === 'devices' || route.name === 'records' || route.name === 'settings'
+  const devicesActive = isAdmin && (route.name === 'devices' || route.name === 'records' || route.name === 'settings')
+  const tokensActive = isAdmin && route.name === 'tokens'
 
   return (
     <FeedbackProvider>
@@ -54,7 +59,8 @@ export function App() {
           <a className="admin-wordmark" href="#/products">Fenfa</a>
           <nav className="admin-nav" aria-label="后台导航">
             <a className={joinClasses('admin-nav-link', productsActive && 'admin-nav-link--on')} href="#/products">产品</a>
-            <a className={joinClasses('admin-nav-link', devicesActive && 'admin-nav-link--on')} href="#/devices">设备与设置</a>
+            {isAdmin ? <a className={joinClasses('admin-nav-link', devicesActive && 'admin-nav-link--on')} href="#/devices">设备与设置</a> : null}
+            {isAdmin ? <a className={joinClasses('admin-nav-link', tokensActive && 'admin-nav-link--on')} href="#/tokens">Token</a> : null}
           </nav>
           {installHref ? (
             <a className="admin-open" href={installHref} target="_blank" rel="noreferrer">打开安装页 ↗</a>
@@ -63,6 +69,8 @@ export function App() {
         <main className="admin-main">
           {route.name === 'product' ? (
             <WorkbenchPage productID={route.id} onChanged={() => void reload().catch(() => undefined)} />
+          ) : tokensActive ? (
+            <TokensPage products={products} />
           ) : devicesActive ? (
             <DeviceSettingsPage view={route.name as 'devices' | 'records' | 'settings'} />
           ) : (

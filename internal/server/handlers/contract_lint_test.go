@@ -118,7 +118,7 @@ func TestIDFormatsAndLocalUploadStorageLayout(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
 	db := openAdminProductsTestDB(t)
-	product, err := createAdminProduct(db, adminProductInput{Name: "Contract App", Slug: "contract-app"}, true)
+	product, err := createAdminProduct(db, adminProductInput{Name: "Contract App", Slug: "contract-app"}, true, "")
 	if err != nil {
 		t.Fatalf("create product: %v", err)
 	}

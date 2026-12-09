@@ -18,8 +18,33 @@ type HealthData struct {
 	Status string `json:"status"`
 }
 type WhoAmIData struct {
-	Scope  string   `json:"scope"`
-	Scopes []string `json:"scopes"`
+	Scope      string   `json:"scope"`
+	Scopes     []string `json:"scopes"`
+	TokenID    string   `json:"token_id,omitempty"`
+	Name       string   `json:"name,omitempty"`
+	ProductIDs []string `json:"product_ids,omitempty"`
+}
+
+// AccessToken is a personal token; Token holds the plaintext only on creation.
+type AccessToken struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	TokenPrefix string   `json:"token_prefix"`
+	Token       string   `json:"token,omitempty"`
+	ProductIDs  []string `json:"product_ids"`
+	Products    []struct {
+		ID   string `json:"id"`
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+	} `json:"products"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// AccessTokenInput omits a field (nil) to keep it; ProductIDs replaces all grants.
+type AccessTokenInput struct {
+	Name       *string   `json:"name,omitempty"`
+	ProductIDs *[]string `json:"product_ids,omitempty"`
 }
 type UploadConfigData struct {
 	StorageType  string `json:"storage_type"`

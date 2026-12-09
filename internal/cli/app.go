@@ -69,7 +69,8 @@ func (a *App) Run(ctx context.Context, rawArgs []string) int {
 		"auth": a.runAuth, "product": a.runProduct, "products": a.runProduct,
 		"variant": a.runVariant, "variants": a.runVariant, "release": a.runRelease, "releases": a.runRelease,
 		"device": a.runDevice, "devices": a.runDevice, "event": a.runEvent, "events": a.runEvent,
-		"settings": a.runSettings, "skill": func(_ context.Context, s []string) error { return a.runSkill(s) },
+		"settings": a.runSettings, "token": a.runToken, "tokens": a.runToken,
+		"skill": func(_ context.Context, s []string) error { return a.runSkill(s) },
 	}
 	if fn, ok := cmds[cmd]; ok {
 		return a.finish(fn(ctx, subArgs))
@@ -140,7 +141,7 @@ var subcmdValueFlags = map[string]bool{
 	"--target": true, "--primary-domain": true, "--secondary-domains": true, "--organization": true,
 	"--storage-type": true, "--upload-domain": true, "--s3-endpoint": true, "--s3-bucket": true,
 	"--s3-access-key": true, "--s3-secret-key": true, "--s3-public-url": true,
-	"--apple-key-id": true, "--apple-issuer-id": true, "--apple-team-id": true, "--apple-private-key-file": true,
+	"--products": true, "--apple-key-id": true, "--apple-issuer-id": true, "--apple-team-id": true, "--apple-private-key-file": true,
 }
 
 func (a *App) extractGlobalFlags(args []string) ([]string, error) {
@@ -280,7 +281,7 @@ func (a *App) printRootHelp() {
 	fmt.Fprint(a.Stdout, `fenfa - Agent-first multi-platform app distribution CLI
 Usage: fenfa <command> [subcommand] [flags]
 
-Commands: auth, doctor, product, variant, release, device, event, settings, skill, schema, version
+Commands: auth, doctor, product, variant, release, device, event, settings, token, skill, schema, version
 Global Flags: --json/-j, --server/--url, --token, --upload-server, --profile, --config, --quiet/-q, --help/-h
 Exit Codes: 0 OK, 1 general, 2 usage, 3 auth, 4 not found, 5 server/network, 6 partial
 `)

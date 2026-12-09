@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -36,30 +37,48 @@ func PostEvent(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-func eventFilterQuery(db *gorm.DB, c *gin.Context) *gorm.DB {
+// eventFilter selects events by exact column values and a YYYY-MM-DD date range.
+type eventFilter struct{ AppID, VariantID, ReleaseID, Type, From, To string }
+
+func eventFilterFromQuery(c *gin.Context) eventFilter {
+	return eventFilter{c.Query("app_id"), c.Query("variant_id"), c.Query("release_id"), c.Query("type"), c.Query("from"), c.Query("to")}
+}
+
+func eventFilterQuery(db *gorm.DB, f eventFilter) *gorm.DB {
 	q := db.Model(&store.Event{})
-	for _, col := range []string{"app_id", "variant_id", "release_id", "type"} {
-		if v := c.Query(col); v != "" {
-			q = q.Where(col+" = ?", v)
+	for _, kv := range [][2]string{{"app_id", f.AppID}, {"variant_id", f.VariantID}, {"release_id", f.ReleaseID}, {"type", f.Type}} {
+		if kv[1] != "" {
+			q = q.Where(kv[0]+" = ?", kv[1])
 		}
 	}
-	return applyDateRange(q, "ts", c.Query("from"), c.Query("to"))
+	return applyDateRange(q, "ts", f.From, f.To)
+}
+
+func listEvents(db *gorm.DB, f eventFilter, limit, offset int) ([]gin.H, int64, error) {
+	q := eventFilterQuery(db, f)
+	var total int64
+	var evs []store.Event
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := q.Order("ts desc").Limit(limit).Offset(offset).Find(&evs).Error; err != nil {
+		return nil, 0, err
+	}
+	items := make([]gin.H, 0, len(evs))
+	for _, e := range evs {
+		items = append(items, gin.H{"ts": e.Ts, "type": e.Type, "app_id": e.AppID, "variant_id": e.VariantID, "release_id": e.ReleaseID, "ip": e.IP, "ua": e.UA, "extra": e.Extra})
+	}
+	return items, total, nil
 }
 
 func AdminListEvents(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Not cached: event writes skip cache invalidation (see cacheFor).
-		q := eventFilterQuery(db, c)
-		var total int64
 		limit, offset := parseLimitOffset(c, 100, 1000)
-		var evs []store.Event
-		if q.Count(&total).Error != nil || q.Order("ts desc").Limit(limit).Offset(offset).Find(&evs).Error != nil {
+		items, total, err := listEvents(db, eventFilterFromQuery(c), limit, offset)
+		if err != nil {
 			errJSON(c, http.StatusInternalServerError, "DB", "failed to list events")
 			return
-		}
-		items := make([]gin.H, 0, len(evs))
-		for _, e := range evs {
-			items = append(items, gin.H{"ts": e.Ts, "type": e.Type, "app_id": e.AppID, "variant_id": e.VariantID, "release_id": e.ReleaseID, "ip": e.IP, "ua": e.UA, "extra": e.Extra})
 		}
 		body, err := json.Marshal(gin.H{"ok": true, "data": gin.H{"items": items, "total": total}})
 		if err != nil {
@@ -117,34 +136,45 @@ func AdminRenameIOSDevice(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
+// deviceFilter selects bound iOS devices; Query matches UDID, name, model, or OS.
+type deviceFilter struct{ VariantID, AppID, Query, From, To string }
+
+func listIOSDevices(db *gorm.DB, f deviceFilter, limit, offset int) ([]gin.H, int64, error) {
+	q := db.Model(&store.IOSDevice{})
+	if f.VariantID != "" {
+		q = q.Joins("INNER JOIN device_app_bindings ON device_app_bindings.ud_id = ios_devices.ud_id").Where("device_app_bindings.variant_id = ?", f.VariantID)
+	} else if f.AppID != "" {
+		q = q.Joins("INNER JOIN device_app_bindings ON device_app_bindings.ud_id = ios_devices.ud_id").Where("device_app_bindings.app_id = ?", f.AppID)
+	}
+	q = applyDateRange(q, "ios_devices.created_at", f.From, f.To)
+	if f.Query != "" {
+		like := "%" + f.Query + "%"
+		q = q.Where("ios_devices.ud_id LIKE ? OR ios_devices.device_name LIKE ? OR ios_devices.model LIKE ? OR ios_devices.os_version LIKE ?", like, like, like, like)
+	}
+	var total int64
+	q.Count(&total)
+	var ds []store.IOSDevice
+	if err := q.Order("ios_devices.created_at desc").Limit(limit).Offset(offset).Find(&ds).Error; err != nil {
+		return nil, 0, err
+	}
+	items := make([]gin.H, 0, len(ds))
+	for _, d := range ds {
+		items = append(items, gin.H{
+			"id": d.ID, "udid": d.UDID, "device_name": d.DeviceName, "model": d.Model, "os_version": d.OSVersion,
+			"created_at": d.CreatedAt, "verified_at": d.VerifiedAt, "apple_registered": d.AppleRegistered,
+			"apple_registered_at": d.AppleRegisteredAt, "apple_device_id": d.AppleDeviceID,
+		})
+	}
+	return items, total, nil
+}
+
 func AdminListIOSDevices(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		q := db.Model(&store.IOSDevice{})
-		if v := c.Query("variant_id"); v != "" {
-			q = q.Joins("INNER JOIN device_app_bindings ON device_app_bindings.ud_id = ios_devices.ud_id").Where("device_app_bindings.variant_id = ?", v)
-		} else if a := c.Query("app_id"); a != "" {
-			q = q.Joins("INNER JOIN device_app_bindings ON device_app_bindings.ud_id = ios_devices.ud_id").Where("device_app_bindings.app_id = ?", a)
-		}
-		q = applyDateRange(q, "ios_devices.created_at", c.Query("from"), c.Query("to"))
-		if s := c.Query("q"); s != "" {
-			like := "%" + s + "%"
-			q = q.Where("ios_devices.ud_id LIKE ? OR ios_devices.device_name LIKE ? OR ios_devices.model LIKE ? OR ios_devices.os_version LIKE ?", like, like, like, like)
-		}
-		var total int64
-		q.Count(&total)
 		limit, offset := parseLimitOffset(c, 100, 1000)
-		var ds []store.IOSDevice
-		if q.Order("ios_devices.created_at desc").Limit(limit).Offset(offset).Find(&ds).Error != nil {
+		items, total, err := listIOSDevices(db, deviceFilter{c.Query("variant_id"), c.Query("app_id"), c.Query("q"), c.Query("from"), c.Query("to")}, limit, offset)
+		if err != nil {
 			okJSON(c, http.StatusOK, gin.H{"items": []gin.H{}, "total": 0})
 			return
-		}
-		items := make([]gin.H, 0, len(ds))
-		for _, d := range ds {
-			items = append(items, gin.H{
-				"id": d.ID, "udid": d.UDID, "device_name": d.DeviceName, "model": d.Model, "os_version": d.OSVersion,
-				"created_at": d.CreatedAt, "verified_at": d.VerifiedAt, "apple_registered": d.AppleRegistered,
-				"apple_registered_at": d.AppleRegisteredAt, "apple_device_id": d.AppleDeviceID,
-			})
 		}
 		okJSON(c, http.StatusOK, gin.H{"items": items, "total": total})
 	}
@@ -161,6 +191,7 @@ func listVariantsWithProduct(db *gorm.DB, iosOnly bool) gin.HandlerFunc {
 		} else {
 			q = q.Joins("LEFT JOIN products ON products.id = variants.product_id").Order("variants.sort_order asc, variants.created_at asc")
 		}
+		q = productScope(q, "variants.product_id", middleware.PrincipalFrom(c))
 		var rows []row
 		if q.Scan(&rows).Error != nil {
 			okJSON(c, http.StatusOK, gin.H{"items": []gin.H{}})
@@ -220,7 +251,7 @@ func ExportReleases(db *gorm.DB) gin.HandlerFunc {
 func ExportEvents(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		streamCSV(c, "events.csv", []string{"ts", "type", "app_id", "variant_id", "release_id", "ip", "ua", "extra"}, func(write func(...string)) {
-			if rows, err := eventFilterQuery(db, c).Order("ts desc").Rows(); err == nil {
+			if rows, err := eventFilterQuery(db, eventFilterFromQuery(c)).Order("ts desc").Rows(); err == nil {
 				defer rows.Close()
 				for rows.Next() {
 					var e store.Event

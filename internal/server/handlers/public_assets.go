@@ -5,12 +5,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
 )
@@ -30,14 +30,19 @@ func Healthz(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-func WhoAmI(cfg *config.Config) gin.HandlerFunc {
+func WhoAmI() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		scopes := middleware.TokenScopes(cfg, c.GetHeader("X-Auth-Token"))
-		scope := "upload"
-		if len(scopes) == 2 {
-			scope = "admin"
+		p := middleware.PrincipalFrom(c)
+		data := gin.H{"scope": p.Scope(), "scopes": p.Scopes()}
+		if p.TokenID != "" {
+			ids := make([]string, 0, len(p.Products))
+			for id := range p.Products {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			data["token_id"], data["name"], data["product_ids"] = p.TokenID, p.Name, ids
 		}
-		okJSON(c, http.StatusOK, gin.H{"scope": scope, "scopes": scopes})
+		okJSON(c, http.StatusOK, data)
 	}
 }
 

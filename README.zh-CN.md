@@ -31,9 +31,24 @@ fenfa release publish --product my-app --product-name "My App" --version 1.4.0 -
 fenfa skill install --target agents && fenfa schema
 ```
 
+### 个人 Token
+
+管理员可以为每个人签发独立 Token（`ffp_` 开头），并分配可操作的产品。持有人在 CLI、REST 与 MCP 中只能看到并完全控制分配给自己的产品，自己新建的产品自动归自己；系统设置、设备、事件、Apple 注册与 Token 管理仍只对配置的管理员 Token 开放。Token 明文只在创建时显示一次，数据库只保存哈希；可在管理后台「Token」页管理，或：
+
+```bash
+fenfa token create --name "张三" --products my-app,other-app   # 输出一次性明文
+fenfa token update tok_xxx --products my-app                   # 替换产品；--products "" 清空
+fenfa token delete tok_xxx --yes                               # 立即吊销
+```
+
 ### 远程 MCP
 
-设置 `-e FENFA_MCP_ENABLED=true`（或 `server.mcp_enabled`）与 `FENFA_PRIMARY_DOMAIN`，宿主以 Streamable HTTP 连接 `/mcp` 并附带 `Authorization: Bearer <管理员 Token>`。流程：`fenfa_create_product` → `fenfa_ensure_variant` → `fenfa release upload --variant <id>` → `fenfa_inspect_product` → `fenfa_publish_product`。
+设置 `-e FENFA_MCP_ENABLED=true`（或 `server.mcp_enabled`）与 `FENFA_PRIMARY_DOMAIN`，宿主以 Streamable HTTP 连接 `/mcp` 并附带 `Authorization: Bearer <管理员或个人 Token>`。上传 Token 不能连接 MCP。
+
+- 工具：`fenfa_list_products`、`fenfa_inspect_product`、`fenfa_create_product`、`fenfa_ensure_variant`、`fenfa_update_product`、`fenfa_update_variant`、`fenfa_update_release`、`fenfa_publish_product`、`fenfa_unpublish_product`、`fenfa_delete_product`、`fenfa_delete_variant`、`fenfa_delete_release`；管理员 Token 另有 `fenfa_list_events`、`fenfa_list_devices`。删除工具要求 `confirm` 参数重复填写资源的完整 ID。
+- 资源 `fenfa://skill`（Agent Skill 全文），提示模板 `fenfa_release_workflow`。
+- 安装包无法经 MCP 上传。流程：`fenfa_create_product` → `fenfa_ensure_variant` → `fenfa release upload --variant <id>` → `fenfa_inspect_product` → `fenfa_publish_product`（没有可安装版本时会拒绝发布）。
+- MCP 只接受发往 `primary_domain`、`secondary_domains` 或本机地址的请求。反向代理须转发原始 Host，例如 nginx 的 `proxy_set_header Host $host;`，否则返回 403。
 
 ## 配置与架构
 

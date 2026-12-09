@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"gorm.io/gorm"
 
 	s3client "github.com/openprx/fenfa/internal/s3"
+	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -45,7 +47,9 @@ func isValidPlatform(p string) bool {
 	return ok
 }
 
-func createAdminProduct(db *gorm.DB, input adminProductInput, published bool) (store.Product, error) {
+// createAdminProduct creates a product. A non-empty ownerTokenID grants that
+// personal access token control of the new product in the same transaction.
+func createAdminProduct(db *gorm.DB, input adminProductInput, published bool, ownerTokenID string) (store.Product, error) {
 	productWriteMu.Lock()
 	defer productWriteMu.Unlock()
 	slug := coalesceFirstNonEmpty(adminSlugify(input.Slug), adminSlugify(input.Name), "product")
@@ -61,6 +65,11 @@ func createAdminProduct(db *gorm.DB, input adminProductInput, published bool) (s
 		}
 		if err = tx.Select("*").Create(&p).Error; err != nil {
 			return err
+		}
+		if ownerTokenID != "" {
+			if err = tx.Create(&store.AccessTokenProduct{TokenID: ownerTokenID, ProductID: p.ID}).Error; err != nil {
+				return err
+			}
 		}
 		if p.Published != published {
 			p.Published = published
@@ -113,89 +122,115 @@ func findAdminProduct(db *gorm.DB, idOrSlug string) (store.Product, error) {
 	return p, db.Where("id = ? OR slug = ?", key, key).First(&p).Error
 }
 
+// productScope limits queries to the products a personal token may access.
+// Admin callers are not limited.
+func productScope(q *gorm.DB, col string, p *middleware.Principal) *gorm.DB {
+	if p.Admin {
+		return q
+	}
+	ids := make([]string, 0, len(p.Products))
+	for id := range p.Products {
+		ids = append(ids, id)
+	}
+	return q.Where(col+" IN ?", ids)
+}
+
+type productListFilter struct {
+	Query, Published string
+	Limit, Offset    int
+}
+
+// listAdminProducts returns product summaries with variant counts, platforms,
+// downloads, and the latest release, limited to what the principal may access.
+func listAdminProducts(db *gorm.DB, principal *middleware.Principal, f productListFilter) ([]gin.H, int64, error) {
+	q := productScope(db.Model(&store.Product{}), "id", principal)
+	if f.Query != "" {
+		like := "%" + f.Query + "%"
+		q = q.Where("name LIKE ? OR slug LIKE ?", like, like)
+	}
+	if f.Published == "true" || f.Published == "false" {
+		q = q.Where("published = ?", f.Published == "true")
+	}
+	var total int64
+	var products []store.Product
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := q.Order("created_at desc").Limit(f.Limit).Offset(f.Offset).Find(&products).Error; err != nil {
+		return nil, 0, err
+	}
+
+	productIDs := make([]string, len(products))
+	for i, p := range products {
+		productIDs[i] = p.ID
+	}
+	variantsByProd := make(map[string][]store.Variant, len(products))
+	var allVariantIDs []string
+	variantToProd := make(map[string]string)
+	if len(productIDs) > 0 {
+		var allVariants []store.Variant
+		if err := db.Where("product_id IN ?", productIDs).Order("sort_order asc, created_at asc").Find(&allVariants).Error; err != nil {
+			return nil, 0, err
+		}
+		for _, v := range allVariants {
+			variantsByProd[v.ProductID] = append(variantsByProd[v.ProductID], v)
+			allVariantIDs = append(allVariantIDs, v.ID)
+			variantToProd[v.ID] = v.ProductID
+		}
+	}
+
+	downloadsByProd := make(map[string]int64, len(products))
+	latestByProd := make(map[string]store.Release, len(products))
+	if len(allVariantIDs) > 0 {
+		var rels []store.Release
+		if err := db.Select("id, variant_id, version, build, download_count, created_at").
+			Where("variant_id IN ?", allVariantIDs).Order("build desc, created_at desc").Find(&rels).Error; err != nil {
+			return nil, 0, err
+		}
+		for _, r := range rels {
+			pid := variantToProd[r.VariantID]
+			downloadsByProd[pid] += r.DownloadCount
+			if _, exists := latestByProd[pid]; !exists {
+				latestByProd[pid] = r
+			}
+		}
+	}
+
+	items := make([]gin.H, 0, len(products))
+	for _, p := range products {
+		vs := variantsByProd[p.ID]
+		platforms, seen := make([]string, 0, len(vs)), make(map[string]bool, len(vs))
+		for _, v := range vs {
+			if !seen[v.Platform] {
+				seen[v.Platform] = true
+				platforms = append(platforms, v.Platform)
+			}
+		}
+		item := adminProductPayload(p)
+		item["variant_count"], item["platforms"], item["downloads"] = len(vs), platforms, downloadsByProd[p.ID]
+		if lat, ok := latestByProd[p.ID]; ok {
+			item["latest_version"], item["latest_build"], item["latest_release_at"] = lat.Version, lat.Build, lat.CreatedAt
+		}
+		items = append(items, item)
+	}
+	return items, total, nil
+}
+
 func AdminListProducts(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		cacheKey := "aprod:" + c.Request.URL.RawQuery
+		principal := middleware.PrincipalFrom(c)
+		cacheKey := "aprod:" + principal.TokenID + "?" + c.Request.URL.RawQuery
 		cached, gen, ok := cacheGet[[]byte](db, cacheKey)
 		if ok {
 			c.Data(http.StatusOK, "application/json; charset=utf-8", cached)
 			return
 		}
-		dbFail := func() { errJSON(c, http.StatusInternalServerError, "DB", "failed to list products") }
-
-		q := db.Model(&store.Product{})
-		if s := c.Query("q"); s != "" {
-			like := "%" + s + "%"
-			q = q.Where("name LIKE ? OR slug LIKE ?", like, like)
-		}
-		if pub := c.Query("published"); pub == "true" || pub == "false" {
-			q = q.Where("published = ?", pub == "true")
-		}
-		var total int64
 		limit, offset := parseLimitOffset(c, 200, 1000)
-
-		var products []store.Product
-		if q.Count(&total).Error != nil || q.Order("created_at desc").Limit(limit).Offset(offset).Find(&products).Error != nil {
-			dbFail()
+		items, total, err := listAdminProducts(db, principal, productListFilter{Query: c.Query("q"), Published: c.Query("published"), Limit: limit, Offset: offset})
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to list products")
 			return
 		}
-
-		productIDs := make([]string, len(products))
-		for i, p := range products {
-			productIDs[i] = p.ID
-		}
-		variantsByProd := make(map[string][]store.Variant, len(products))
-		var allVariantIDs []string
-		variantToProd := make(map[string]string)
-		if len(productIDs) > 0 {
-			var allVariants []store.Variant
-			if db.Where("product_id IN ?", productIDs).Order("sort_order asc, created_at asc").Find(&allVariants).Error != nil {
-				dbFail()
-				return
-			}
-			for _, v := range allVariants {
-				variantsByProd[v.ProductID] = append(variantsByProd[v.ProductID], v)
-				allVariantIDs = append(allVariantIDs, v.ID)
-				variantToProd[v.ID] = v.ProductID
-			}
-		}
-
-		downloadsByProd := make(map[string]int64, len(products))
-		latestByProd := make(map[string]store.Release, len(products))
-		if len(allVariantIDs) > 0 {
-			var rels []store.Release
-			if db.Select("id, variant_id, version, build, download_count, created_at").
-				Where("variant_id IN ?", allVariantIDs).Order("build desc, created_at desc").Find(&rels).Error != nil {
-				dbFail()
-				return
-			}
-			for _, r := range rels {
-				pid := variantToProd[r.VariantID]
-				downloadsByProd[pid] += r.DownloadCount
-				if _, exists := latestByProd[pid]; !exists {
-					latestByProd[pid] = r
-				}
-			}
-		}
-
-		items := make([]gin.H, 0, len(products))
-		for _, p := range products {
-			vs := variantsByProd[p.ID]
-			platforms, seen := make([]string, 0, len(vs)), make(map[string]bool, len(vs))
-			for _, v := range vs {
-				if !seen[v.Platform] {
-					seen[v.Platform] = true
-					platforms = append(platforms, v.Platform)
-				}
-			}
-			item := adminProductPayload(p)
-			item["variant_count"], item["platforms"], item["downloads"] = len(vs), platforms, downloadsByProd[p.ID]
-			if lat, ok := latestByProd[p.ID]; ok {
-				item["latest_version"], item["latest_build"], item["latest_release_at"] = lat.Version, lat.Build, lat.CreatedAt
-			}
-			items = append(items, item)
-		}
-
 		body, err := json.Marshal(gin.H{"ok": true, "data": gin.H{"items": items, "total": total}})
 		if err != nil {
 			errJSON(c, http.StatusInternalServerError, "ENCODE", err.Error())
@@ -279,7 +314,7 @@ func AdminCreateProduct(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "invalid product payload")
 			return
 		}
-		p, err := createAdminProduct(db, input, input.Published == nil || *input.Published)
+		p, err := createAdminProduct(db, input, input.Published == nil || *input.Published, middleware.PrincipalFrom(c).TokenID)
 		if err != nil {
 			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
 			return
@@ -297,6 +332,48 @@ func updateAdminProduct(db *gorm.DB, p *store.Product, updates map[string]any) e
 	return db.First(p, "id = ?", p.ID).Error
 }
 
+// inputError is a caller mistake that maps to HTTP 400 rather than 500.
+type inputError string
+
+func (e inputError) Error() string { return string(e) }
+
+func writeInputOrDBError(c *gin.Context, err error) {
+	var ie inputError
+	if errors.As(err, &ie) {
+		errJSON(c, http.StatusBadRequest, "BAD_REQUEST", ie.Error())
+		return
+	}
+	errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+}
+
+// updateProductFields applies the non-empty fields of input to p and reloads it.
+func updateProductFields(db *gorm.DB, p *store.Product, input adminProductInput) error {
+	productWriteMu.Lock()
+	defer productWriteMu.Unlock()
+	updates := map[string]any{}
+	if name := strings.TrimSpace(input.Name); name != "" {
+		updates["name"] = name
+	}
+	if input.Description != nil {
+		updates["description"] = *input.Description
+	}
+	if input.Published != nil {
+		updates["published"] = *input.Published
+	}
+	if input.Slug != "" {
+		slug := adminSlugify(input.Slug)
+		if slug == "" {
+			return inputError("invalid slug")
+		}
+		var existing store.Product
+		if slug != p.Slug && db.Where("slug = ? AND id <> ?", slug, p.ID).First(&existing).Error == nil {
+			return inputError("slug already exists")
+		}
+		updates["slug"] = slug
+	}
+	return updateAdminProduct(db, p, updates)
+}
+
 func AdminUpdateProduct(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var input adminProductInput
@@ -304,38 +381,13 @@ func AdminUpdateProduct(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "invalid product payload")
 			return
 		}
-		productWriteMu.Lock()
-		defer productWriteMu.Unlock()
 		p, err := findAdminProduct(db, c.Param("productID"))
 		if err != nil {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "product not found")
 			return
 		}
-		updates := map[string]any{}
-		if name := strings.TrimSpace(input.Name); name != "" {
-			updates["name"] = name
-		}
-		if input.Description != nil {
-			updates["description"] = *input.Description
-		}
-		if input.Published != nil {
-			updates["published"] = *input.Published
-		}
-		if input.Slug != "" {
-			slug := adminSlugify(input.Slug)
-			if slug == "" {
-				errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "invalid slug")
-				return
-			}
-			var existing store.Product
-			if slug != p.Slug && db.Where("slug = ? AND id <> ?", slug, p.ID).First(&existing).Error == nil {
-				errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "slug already exists")
-				return
-			}
-			updates["slug"] = slug
-		}
-		if err := updateAdminProduct(db, &p, updates); err != nil {
-			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+		if err := updateProductFields(db, &p, input); err != nil {
+			writeInputOrDBError(c, err)
 			return
 		}
 		okJSON(c, http.StatusOK, gin.H{"product": adminProductPayload(p)})
@@ -368,6 +420,26 @@ func AdminCreateVariant(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
+// variantFieldUpdates returns the column updates for the non-empty fields of input.
+func variantFieldUpdates(input adminVariantInput) map[string]any {
+	updates := map[string]any{}
+	for k, val := range map[string]string{
+		"platform": strings.ToLower(strings.TrimSpace(input.Platform)), "identifier": input.Identifier,
+		"display_name": input.DisplayName, "arch": input.Arch, "installer_type": input.InstallerType, "min_os": input.MinOS,
+	} {
+		if val != "" {
+			updates[k] = val
+		}
+	}
+	if input.Published != nil {
+		updates["published"] = *input.Published
+	}
+	if input.SortOrder != nil {
+		updates["sort_order"] = *input.SortOrder
+	}
+	return updates
+}
+
 func AdminUpdateVariant(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var input adminVariantInput
@@ -384,22 +456,7 @@ func AdminUpdateVariant(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "variant not found")
 			return
 		}
-		updates := map[string]any{}
-		for k, val := range map[string]string{
-			"platform": strings.ToLower(strings.TrimSpace(input.Platform)), "identifier": input.Identifier,
-			"display_name": input.DisplayName, "arch": input.Arch, "installer_type": input.InstallerType, "min_os": input.MinOS,
-		} {
-			if val != "" {
-				updates[k] = val
-			}
-		}
-		if input.Published != nil {
-			updates["published"] = *input.Published
-		}
-		if input.SortOrder != nil {
-			updates["sort_order"] = *input.SortOrder
-		}
-		if len(updates) > 0 {
+		if updates := variantFieldUpdates(input); len(updates) > 0 {
 			if err := db.Model(&v).Updates(updates).Error; err != nil {
 				errJSON(c, http.StatusInternalServerError, "DB", err.Error())
 				return
@@ -499,6 +556,66 @@ func deleteVariantsCascadeTx(tx *gorm.DB, vids []string) ([]store.Release, error
 	return releases, nil
 }
 
+// deleteProductCascade removes a product with its variants, releases, token
+// grants, and stored files.
+func deleteProductCascade(db *gorm.DB, p store.Product) error {
+	var releases []store.Release
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var vids []string
+		if err := tx.Model(&store.Variant{}).Where("product_id = ?", p.ID).Pluck("id", &vids).Error; err != nil {
+			return err
+		}
+		var err error
+		if releases, err = deleteVariantsCascadeTx(tx, vids); err != nil {
+			return err
+		}
+		if err := tx.Where("product_id = ?", p.ID).Delete(&store.Variant{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("product_id = ?", p.ID).Delete(&store.AccessTokenProduct{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&p).Error
+	}); err != nil {
+		return err
+	}
+	deleteReleaseFiles(db, releases)
+	if p.IconPath != "" {
+		_ = os.Remove(p.IconPath)
+	}
+	return nil
+}
+
+// deleteVariantCascade removes a variant with its releases and stored files.
+func deleteVariantCascade(db *gorm.DB, v store.Variant) error {
+	var releases []store.Release
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var e error
+		if releases, e = deleteVariantsCascadeTx(tx, []string{v.ID}); e != nil {
+			return e
+		}
+		return tx.Delete(&v).Error
+	}); err != nil {
+		return err
+	}
+	deleteReleaseFiles(db, releases)
+	return nil
+}
+
+// deleteReleaseCascade removes a release, its provisioning profile, and its file.
+func deleteReleaseCascade(db *gorm.DB, r store.Release) error {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("release_id = ?", r.ID).Delete(&store.ProvisioningProfile{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&r).Error
+	}); err != nil {
+		return err
+	}
+	deleteReleaseFiles(db, []store.Release{r})
+	return nil
+}
+
 func AdminDeleteProduct(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		p, err := findAdminProduct(db, c.Param("productID"))
@@ -506,26 +623,9 @@ func AdminDeleteProduct(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "product not found")
 			return
 		}
-		var releases []store.Release
-		if err := db.Transaction(func(tx *gorm.DB) error {
-			var vids []string
-			if err := tx.Model(&store.Variant{}).Where("product_id = ?", p.ID).Pluck("id", &vids).Error; err != nil {
-				return err
-			}
-			if releases, err = deleteVariantsCascadeTx(tx, vids); err != nil {
-				return err
-			}
-			if err := tx.Where("product_id = ?", p.ID).Delete(&store.Variant{}).Error; err != nil {
-				return err
-			}
-			return tx.Delete(&p).Error
-		}); err != nil {
+		if err := deleteProductCascade(db, p); err != nil {
 			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
 			return
-		}
-		deleteReleaseFiles(db, releases)
-		if p.IconPath != "" {
-			_ = os.Remove(p.IconPath)
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
@@ -538,18 +638,10 @@ func AdminDeleteVariant(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "variant not found")
 			return
 		}
-		var releases []store.Release
-		if err := db.Transaction(func(tx *gorm.DB) error {
-			var e error
-			if releases, e = deleteVariantsCascadeTx(tx, []string{v.ID}); e != nil {
-				return e
-			}
-			return tx.Delete(&v).Error
-		}); err != nil {
+		if err := deleteVariantCascade(db, v); err != nil {
 			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
 			return
 		}
-		deleteReleaseFiles(db, releases)
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
@@ -561,16 +653,10 @@ func AdminDeleteRelease(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "release not found")
 			return
 		}
-		if err := db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Where("release_id = ?", r.ID).Delete(&store.ProvisioningProfile{}).Error; err != nil {
-				return err
-			}
-			return tx.Delete(&r).Error
-		}); err != nil {
+		if err := deleteReleaseCascade(db, r); err != nil {
 			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
 			return
 		}
-		deleteReleaseFiles(db, []store.Release{r})
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
@@ -594,6 +680,27 @@ func validReleaseLabel(v string) bool {
 	return true
 }
 
+// releaseFieldUpdates validates a partial release update and returns its columns.
+func releaseFieldUpdates(input adminReleaseUpdateInput) (map[string]any, error) {
+	updates := map[string]any{}
+	if input.Changelog != nil {
+		updates["changelog"] = *input.Changelog
+	}
+	for col, v := range map[string]*string{"channel": input.Channel, "min_os": input.MinOS} {
+		if v == nil {
+			continue
+		}
+		if !validReleaseLabel(*v) {
+			return nil, inputError("channel and min_os must be at most 64 characters without control characters")
+		}
+		updates[col] = *v
+	}
+	if len(updates) == 0 {
+		return nil, inputError("specify at least one of changelog, channel, min_os")
+	}
+	return updates, nil
+}
+
 // AdminUpdateRelease partially updates release metadata: omitted fields are kept, "" clears a field.
 func AdminUpdateRelease(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -602,22 +709,9 @@ func AdminUpdateRelease(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "invalid release payload")
 			return
 		}
-		updates := map[string]any{}
-		if input.Changelog != nil {
-			updates["changelog"] = *input.Changelog
-		}
-		for col, v := range map[string]*string{"channel": input.Channel, "min_os": input.MinOS} {
-			if v == nil {
-				continue
-			}
-			if !validReleaseLabel(*v) {
-				errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "channel and min_os must be at most 64 characters without control characters")
-				return
-			}
-			updates[col] = *v
-		}
-		if len(updates) == 0 {
-			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "specify at least one of changelog, channel, min_os")
+		updates, err := releaseFieldUpdates(input)
+		if err != nil {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 			return
 		}
 		var r store.Release

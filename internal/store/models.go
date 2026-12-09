@@ -70,6 +70,23 @@ type AuthToken struct {
 	RevokedAt *time.Time `json:"revoked_at"`
 }
 
+// AccessToken is a personal credential bound to one person. Only the SHA-256
+// hash of the token is stored; the plaintext is shown once at creation.
+type AccessToken struct {
+	ID          string    `gorm:"primaryKey;size:64" json:"id"`
+	Name        string    `gorm:"size:128" json:"name"`
+	TokenHash   string    `gorm:"uniqueIndex;size:64" json:"-"`
+	TokenPrefix string    `gorm:"size:16" json:"token_prefix"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// AccessTokenProduct grants an AccessToken full control of one product.
+type AccessTokenProduct struct {
+	TokenID   string `gorm:"primaryKey;size:64"`
+	ProductID string `gorm:"primaryKey;size:64;index"`
+}
+
 type Event struct {
 	ID        uint      `gorm:"primaryKey"`
 	Ts        time.Time `gorm:"autoCreateTime;index:,sort:desc;index:idx_events_type_ts,priority:2,sort:desc;index:idx_events_var_ts,priority:2,sort:desc;index:idx_events_rel_ts,priority:2,sort:desc;index:idx_events_app_ts,priority:2,sort:desc"`

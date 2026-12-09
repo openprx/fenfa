@@ -1,10 +1,10 @@
 package server
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -14,23 +14,39 @@ import (
 	"gorm.io/gorm"
 )
 
+type principalKey struct{}
+
+// mcpHTTPHandler serves MCP to configured admin tokens and personal tokens.
+// Requests must target the primary domain, a configured secondary domain, or
+// loopback; reverse proxies must forward the original Host header.
 func mcpHTTPHandler(db *gorm.DB, cfg *config.Config) http.Handler {
-	srv := handlers.NewMCPServer(db, cfg)
-	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+	adminSrv := handlers.NewMCPServer(db, cfg, &middleware.Principal{Admin: true, Upload: true})
+	transport := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		p := r.Context().Value(principalKey{}).(*middleware.Principal)
+		if p.Admin {
+			return adminSrv
+		}
+		return handlers.NewMCPServer(db, cfg, p)
+	}, &mcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		JSONResponse:               true,
 		MaxRequestBodyBytes:        1 << 20,
 		DisableLocalhostProtection: true,
 	})
-	primary, _ := url.Parse(cfg.GetPrimaryDomain())
-	origin := primary.Scheme + "://" + primary.Host
+	hosts, origins := map[string]bool{}, map[string]bool{}
+	for _, raw := range append([]string{cfg.GetPrimaryDomain()}, cfg.GetSecondaryDomains()...) {
+		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			hosts[strings.ToLower(u.Host)] = true
+			origins[strings.ToLower(u.Scheme+"://"+u.Host)] = true
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hostname := (&url.URL{Host: r.Host}).Hostname()
-		if !strings.EqualFold(r.Host, primary.Host) && !strings.EqualFold(hostname, "localhost") && !net.ParseIP(hostname).IsLoopback() {
-			http.Error(w, "untrusted MCP host", http.StatusForbidden)
+		if !hosts[strings.ToLower(r.Host)] && !strings.EqualFold(hostname, "localhost") && !net.ParseIP(hostname).IsLoopback() {
+			http.Error(w, "untrusted MCP host: send requests to server.primary_domain or a secondary domain, and make reverse proxies forward the original Host header", http.StatusForbidden)
 			return
 		}
-		if vals := r.Header.Values("Origin"); len(vals) != 0 && (len(vals) != 1 || !strings.EqualFold(vals[0], origin)) {
+		if vals := r.Header.Values("Origin"); len(vals) != 0 && (len(vals) != 1 || !origins[strings.ToLower(vals[0])]) {
 			http.Error(w, "untrusted MCP origin", http.StatusForbidden)
 			return
 		}
@@ -47,16 +63,20 @@ func mcpHTTPHandler(db *gorm.DB, cfg *config.Config) http.Handler {
 				token = strings.TrimSpace(val)
 			}
 		}
-		scopes := middleware.TokenScopes(cfg, token)
-		if len(scopes) == 0 {
+		p, err := middleware.Authenticate(cfg, db, token)
+		if err != nil {
+			http.Error(w, "failed to verify credentials", http.StatusInternalServerError)
+			return
+		}
+		if p == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="fenfa"`)
 			http.Error(w, "valid Fenfa credentials required", http.StatusUnauthorized)
 			return
 		}
-		if !slices.Contains(scopes, "admin") {
-			http.Error(w, "admin scope required", http.StatusForbidden)
+		if p.Scope() == "upload" {
+			http.Error(w, "admin or personal access token required", http.StatusForbidden)
 			return
 		}
-		transport.ServeHTTP(w, r)
+		transport.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 	})
 }

@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/openprx/fenfa/internal/config"
+	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -316,7 +317,8 @@ func TestWhoAmIHandler(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/whoami", nil)
 			req.Header.Set("X-Auth-Token", tc.token)
 			c.Request = req
-			WhoAmI(cfg)(c)
+			middleware.RequirePrincipal(cfg, nil, true)(c)
+			WhoAmI()(c)
 			if rr.Code != http.StatusOK {
 				t.Fatalf("expected 200, got %d body=%s", rr.Code, rr.Body.String())
 			}

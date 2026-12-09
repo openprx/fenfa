@@ -38,3 +38,8 @@ export interface SystemSettings {
   apple_key_id?: string; apple_issuer_id?: string; apple_team_id?: string
 }
 export interface BatchRegisterResult { device_id: string; success: boolean; message?: string; error?: string; apple_device_id?: string }
+export interface WhoAmI { scope: 'admin' | 'member' | 'upload'; scopes: string[]; token_id?: string; name?: string; product_ids?: string[] }
+export interface AccessToken {
+  id: string; name: string; token_prefix: string; product_ids: string[]; products: Array<{ id: string; slug: string; name: string }>
+  created_at: string; updated_at: string; token?: string
+}
