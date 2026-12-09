@@ -35,17 +35,17 @@ func (a *App) runSkill(args []string) error {
 func (a *App) printSkillHelp() {
 	fmt.Fprint(a.Stdout, `Usage: fenfa skill <subcommand> [flags]
 
-Inspect or install the embedded Fenfa Agent Skill (SKILL.md + references).
+Inspect or install the embedded Fenfa Agent Skill (SKILL.md).
 
 Subcommands:
-  print     Output the embedded SKILL.md (or reference doc) to stdout
+  print     Output the embedded SKILL.md to stdout
   install   Install the Fenfa skill folder for Claude Code, Codex, or a custom Agent directory
 `)
 }
 
 func (a *App) runSkillPrint(args []string) error {
 	if a.Global.Help {
-		fmt.Fprint(a.Stdout, `Usage: fenfa skill print [--file SKILL.md|references/cli-reference.md]
+		fmt.Fprint(a.Stdout, `Usage: fenfa skill print [--file SKILL.md]
 `)
 		return nil
 	}
@@ -77,7 +77,7 @@ func (a *App) runSkillInstall(args []string) error {
 	if a.Global.Help {
 		fmt.Fprint(a.Stdout, `Usage: fenfa skill install [--target agents|claude|codex|cursor] [--dir <path>] [--force]
 
-Installs the embedded Fenfa skill directory (SKILL.md + references/) into an Agent's skills directory.
+Installs the embedded Fenfa skill directory (SKILL.md) into an Agent's skills directory.
 
 Targets:
   agents    ~/.agents/skills/fenfa  (default; cross-agent standard)

@@ -85,7 +85,7 @@ In the Agent host, select **Streamable HTTP**, enter `https://ota.example.com/mc
 
 ## Configuration
 
-See [`docs/config.example.json`](docs/config.example.json) for all options. Full API spec in [`docs/api-spec.md`](docs/api-spec.md).
+See [`docs/config.example.json`](docs/config.example.json) for all options. Routes are defined in [`internal/server/router.go`](internal/server/router.go) and live CLI contracts via `fenfa schema`.
 
 | Key | Description | Default |
 |-----|-------------|---------|
@@ -128,14 +128,14 @@ internal/client/     HTTP client SDK & profile store
 internal/server/     HTTP handlers & routing
 internal/store/      Database models (GORM + SQLite)
 internal/web/        Embedded frontend (go:embed)
-skills/fenfa/        Embedded Agent Skill (`SKILL.md` + CLI reference)
+skills/fenfa/        Embedded Agent Skill (`SKILL.md`)
 web/front/           Public download page (React + TypeScript + Vite)
 web/admin/           Admin panel (React + TypeScript + Vite)
 ```
 
 ## API
 
-Auth via `X-Auth-Token` header. See [`docs/api-spec.md`](docs/api-spec.md) for details.
+Auth via `X-Auth-Token` header. See [`internal/server/router.go`](internal/server/router.go) for all registered routes.
 
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|

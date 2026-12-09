@@ -379,9 +379,6 @@ func TestCLIEndToEndAgentWorkflow(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
 		t.Fatalf("expected SKILL.md installed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(skillDir, "references", "cli-reference.md")); err != nil {
-		t.Fatalf("expected references/cli-reference.md installed: %v", err)
-	}
 	// Reinstall without --force should fail with exit 2
 	code, _, _, _ = runCLI(t, "", "skill", "install", "--dir", skillDir, "--json")
 	if code != client.ExitUsage {

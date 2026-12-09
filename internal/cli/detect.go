@@ -167,7 +167,9 @@ func DetectArtifact(filePath string) ArtifactSpec {
 }
 
 // ParseArtifactFlag parses explicit artifact overrides in the format:
-//   platform[:arch[:installer_type]]=path
+//
+//	platform[:arch[:installer_type]]=path
+//
 // or bare path (delegating to DetectArtifact).
 func ParseArtifactFlag(raw string) (ArtifactSpec, error) {
 	eq := strings.Index(raw, "=")

@@ -445,18 +445,18 @@ func (a *App) outputUploadDryRun(spec ArtifactSpec, productRef, productAction, v
 
 // ReleaseManifest is the optional declarative JSON format accepted by `fenfa release publish --manifest`.
 type ReleaseManifest struct {
-	Product       string               `json:"product"`
-	ProductName   string               `json:"product_name,omitempty"`
-	Description   string               `json:"description,omitempty"`
-	Version       string               `json:"version,omitempty"`
-	Build         int64                `json:"build,omitempty"`
-	Channel       string               `json:"channel,omitempty"`
-	MinOS         string               `json:"min_os,omitempty"`
-	Changelog     string               `json:"changelog,omitempty"`
-	ChangelogFile string               `json:"changelog_file,omitempty"`
-	CreateMissing bool                 `json:"create_missing,omitempty"`
-	Public        bool                 `json:"public,omitempty"`
-	Artifacts     []ManifestArtifact   `json:"artifacts"`
+	Product       string             `json:"product"`
+	ProductName   string             `json:"product_name,omitempty"`
+	Description   string             `json:"description,omitempty"`
+	Version       string             `json:"version,omitempty"`
+	Build         int64              `json:"build,omitempty"`
+	Channel       string             `json:"channel,omitempty"`
+	MinOS         string             `json:"min_os,omitempty"`
+	Changelog     string             `json:"changelog,omitempty"`
+	ChangelogFile string             `json:"changelog_file,omitempty"`
+	CreateMissing bool               `json:"create_missing,omitempty"`
+	Public        bool               `json:"public,omitempty"`
+	Artifacts     []ManifestArtifact `json:"artifacts"`
 }
 
 type ManifestArtifact struct {

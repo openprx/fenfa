@@ -85,7 +85,7 @@ fenfa schema   # 输出机器可读命令 schema
 
 ## 配置
 
-完整配置参考 [`docs/config.example.json`](docs/config.example.json)，API 文档见 [`docs/api-spec.md`](docs/api-spec.md)。
+完整配置参考 [`docs/config.example.json`](docs/config.example.json)，路由定义见 [`internal/server/router.go`](internal/server/router.go)，CLI 契约可运行 `fenfa schema` 查看。
 
 ### 环境变量
 
@@ -101,7 +101,7 @@ fenfa schema   # 输出机器可读命令 schema
 | `FENFA_UPLOAD_TOKEN` | 上传 Token |
 | `FENFA_SIGNING_DIR` | 可选的发布签名策略和凭据目录 |
 
-签名材料和每个变体的启用方式见[发布前签名与公证](docs/release-signing.zh-CN.md)。
+签名策略与各平台凭证文件要求见 [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)（容器运行用户 UID `10001`）。
 
 ## 架构
 
@@ -117,7 +117,7 @@ internal/client/     Go HTTP 客户端 SDK 与 Profile 配置存储
 internal/server/     HTTP 处理器和路由
 internal/store/      数据模型 (GORM + SQLite)
 internal/web/        内嵌前端资源 (go:embed)
-skills/fenfa/        内嵌 Agent Skill（`SKILL.md` + CLI 速查）
+skills/fenfa/        内嵌 Agent Skill（`SKILL.md`）
 web/front/           公开下载页 (React + TypeScript + Vite)
 web/admin/           管理后台 (React + TypeScript + Vite)
 ```

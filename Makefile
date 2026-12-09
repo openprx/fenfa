@@ -29,6 +29,7 @@ dev:
 	go run ./cmd/server
 
 lint:
+	@unformatted=$$(gofmt -l cmd internal skills); if [ -n "$$unformatted" ]; then echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; fi
 	go vet ./...
 
 test:

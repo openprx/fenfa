@@ -18,13 +18,13 @@ import (
 
 // Exit codes aligned for deterministic Agent error handling.
 const (
-	ExitOK      = 0
-	ExitGeneral = 1
-	ExitUsage   = 2
-	ExitAuth    = 3
+	ExitOK       = 0
+	ExitGeneral  = 1
+	ExitUsage    = 2
+	ExitAuth     = 3
 	ExitNotFound = 4
-	ExitServer  = 5
-	ExitPartial = 6
+	ExitServer   = 5
+	ExitPartial  = 6
 )
 
 // APIError captures structured errors returned by the Fenfa server or HTTP layer.
@@ -65,12 +65,12 @@ func (e *APIError) ExitCode() int {
 
 // Client communicates with a Fenfa HTTP API server.
 type Client struct {
-	BaseURL      string
-	UploadURL    string
-	Token        string
-	UserAgent    string
-	HTTP         *http.Client
-	UploadHTTP   *http.Client
+	BaseURL    string
+	UploadURL  string
+	Token      string
+	UserAgent  string
+	HTTP       *http.Client
+	UploadHTTP *http.Client
 }
 
 // New constructs a Fenfa API client.

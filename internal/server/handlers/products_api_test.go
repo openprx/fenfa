@@ -97,13 +97,13 @@ func seedProductFixture(t *testing.T, db *gorm.DB) (store.Product, store.Variant
 	}
 
 	profile := store.ProvisioningProfile{
-		ID:         "prof_ios",
-		ReleaseID:  iosRelease.ID,
-		UUID:       "uuid-ios",
-		Name:       "iOS Profile",
-		Platform:   "iOS",
+		ID:          "prof_ios",
+		ReleaseID:   iosRelease.ID,
+		UUID:        "uuid-ios",
+		Name:        "iOS Profile",
+		Platform:    "iOS",
 		ProfileType: "ad-hoc",
-		CreatedAt:  time.Now(),
+		CreatedAt:   time.Now(),
 	}
 	if err := db.Create(&profile).Error; err != nil {
 		t.Fatalf("create provisioning profile: %v", err)

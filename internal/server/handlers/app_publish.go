@@ -106,4 +106,3 @@ func UnpublishApp(db *gorm.DB) gin.HandlerFunc {
 		})
 	}
 }
-

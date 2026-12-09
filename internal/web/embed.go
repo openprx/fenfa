@@ -22,4 +22,3 @@ func Templates() fs.FS {
 	sub, _ := fs.Sub(assets, "templates")
 	return sub
 }
-

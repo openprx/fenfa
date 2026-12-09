@@ -134,14 +134,14 @@ type VariantStatsData struct {
 }
 
 type UploadRequest struct {
-	VariantID string
-	FilePath  string
-	Version   string
-	Build     int64
-	Channel   string
-	MinOS     string
-	Changelog string
-	Smart     bool
+	VariantID  string
+	FilePath   string
+	Version    string
+	Build      int64
+	Channel    string
+	MinOS      string
+	Changelog  string
+	Smart      bool
 	OnProgress func(sent, total int64)
 }
 

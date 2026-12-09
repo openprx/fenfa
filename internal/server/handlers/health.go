@@ -46,4 +46,3 @@ func WhoAmI(cfg *config.Config) gin.HandlerFunc {
 		})
 	}
 }
-
