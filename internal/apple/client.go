@@ -25,6 +25,7 @@ const (
 )
 
 type Client struct {
+	baseURL                 string
 	keyID, issuerID, teamID string
 	privateKey              *ecdsa.PrivateKey
 	httpClient              *http.Client
@@ -85,7 +86,7 @@ func NewClient(keyID, issuerID, privateKeyPEM, teamID string) (*Client, error) {
 	if !ok {
 		return nil, errors.New("key is not an ECDSA private key")
 	}
-	return &Client{keyID: keyID, issuerID: issuerID, privateKey: ecdsaKey, teamID: teamID, httpClient: &http.Client{Timeout: 30 * time.Second}}, nil
+	return &Client{baseURL: baseURL, keyID: keyID, issuerID: issuerID, privateKey: ecdsaKey, teamID: teamID, httpClient: &http.Client{Timeout: 30 * time.Second}}, nil
 }
 
 func (c *Client) generateJWT() (string, error) {
@@ -125,7 +126,7 @@ func (c *Client) doRequest(method, path string, body, out any) error {
 		}
 		reqBody = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, baseURL+path, reqBody)
+	req, err := http.NewRequest(method, c.baseURL+path, reqBody)
 	if err != nil {
 		return err
 	}
@@ -158,17 +159,24 @@ func (c *Client) TestConnection() error {
 }
 
 func (c *Client) ListDevices() ([]Device, error) {
-	var all []Device
-	for path := "/devices?limit=200"; path != ""; {
-		var resp DevicesResponse
+	return getAll[Device](c, "/devices?limit=200")
+}
+
+// getAll follows links.next until every page of a list endpoint is read.
+func getAll[T any](c *Client, path string) ([]T, error) {
+	var all []T
+	for path != "" {
+		var resp struct {
+			Data  []T `json:"data"`
+			Links struct {
+				Next string `json:"next"`
+			} `json:"links"`
+		}
 		if err := c.doRequest(http.MethodGet, path, nil, &resp); err != nil {
 			return nil, err
 		}
 		all = append(all, resp.Data...)
-		if resp.Links.Next == "" {
-			break
-		}
-		path = strings.TrimPrefix(resp.Links.Next, baseURL)
+		path = strings.TrimPrefix(resp.Links.Next, c.baseURL)
 	}
 	return all, nil
 }

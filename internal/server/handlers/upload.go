@@ -232,13 +232,13 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 	release.StoragePath = filepath.ToSlash(filepath.Join("uploads", p.ProductID, p.VariantID, release.ID, filename))
 
 	settings, _ := getCachedSettings(db)
-	notarized, err := prepareSignedRelease(c.Request.Context(), cfg.Server.SigningDir, p.VariantID, p.Platform, destPath, settings)
+	signed, notarized, err := prepareSignedRelease(c.Request.Context(), db, cfg, p.VariantID, p.Platform, destPath, settings)
 	if err != nil {
 		errJSON(c, http.StatusUnprocessableEntity, "SIGNING_FAILED", err.Error())
 		return
 	}
 	release.Notarized = notarized
-	if cfg.Server.SigningDir == "" && preHash != "" {
+	if !signed && preHash != "" {
 		release.SHA256, release.SizeBytes = preHash, preSize
 	} else if release.SHA256, release.SizeBytes, err = hashReleaseFile(destPath); err != nil {
 		errJSON(c, http.StatusInternalServerError, "IO", err.Error())

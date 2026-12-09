@@ -46,7 +46,7 @@ Admins can issue one token per person (`ffp_...`) and assign products to it. The
 
 ## Configuration & Architecture
 
-See [`docs/config.example.json`](docs/config.example.json), [`internal/server/router.go`](internal/server/router.go), and `fenfa schema`. Key env vars: `FENFA_PORT`, `FENFA_DATA_DIR`, `FENFA_PRIMARY_DOMAIN`, `FENFA_MCP_ENABLED`, `FENFA_ADMIN_TOKEN`, `FENFA_UPLOAD_TOKEN`, `FENFA_SIGNING_DIR` (see [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)).
+See [`docs/config.example.json`](docs/config.example.json), [`internal/server/router.go`](internal/server/router.go), and `fenfa schema`. Key env vars: `FENFA_PORT`, `FENFA_DATA_DIR`, `FENFA_PRIMARY_DOMAIN`, `FENFA_MCP_ENABLED`, `FENFA_ADMIN_TOKEN`, `FENFA_UPLOAD_TOKEN`, `FENFA_SIGNING_DIR` (see [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)), `FENFA_SECRET_KEY` (32 random bytes in base64, `openssl rand -base64 32`; encrypts signing secrets managed under `/admin/api/signing/secrets`, which take precedence over `FENFA_SIGNING_DIR`; `POST /admin/api/signing/ios-certificate` requests an Apple Distribution certificate with the App Store Connect key from system settings and stores it there, using one of the team's limited certificate slots).
 
 - `cmd/fenfa`, `internal/cli`, `internal/client` — standalone pure-Go CLI & HTTP SDK
 - `cmd/server`, `internal/server`, `internal/store`, `internal/web` — Gin server, SQLite/GORM, embedded UI

@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"github.com/avast/apkparser"
+	"gorm.io/gorm"
 	"howett.net/plist"
 
+	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -34,38 +36,76 @@ type releaseSigningPolicy struct {
 	KeyAlias   string `json:"key_alias"`
 }
 
-func prepareSignedRelease(ctx context.Context, root, variantID, platform, filename string, settings store.SystemSettings) (bool, error) {
+// signingSource is where a variant's signing policy and materials come from:
+// the database (admin-managed, encrypted) or the legacy FENFA_SIGNING_DIR.
+type signingSource struct {
+	policy  releaseSigningPolicy
+	dir     string
+	secrets []store.SigningSecret
+	fromDB  bool
+}
+
+// findSigningSource prefers a database policy and falls back to
+// FENFA_SIGNING_DIR/<variant>/policy.json. A nil source means no signing.
+func findSigningSource(db *gorm.DB, root, variantID, platform string) (*signingSource, error) {
+	var p store.SigningPolicy
+	if err := db.Where("variant_id = ?", variantID).Limit(1).Find(&p).Error; err != nil {
+		return nil, errors.New("could not read the variant signing policy")
+	}
+	if p.VariantID != "" {
+		src := &signingSource{policy: releaseSigningPolicy{Platform: platform, Identifier: p.Identifier, KeyAlias: p.KeyAlias}, fromDB: true}
+		if err := db.Where("scope IN ?", []string{teamSigningScope, variantID}).Find(&src.secrets).Error; err != nil {
+			return nil, errors.New("could not read the signing materials")
+		}
+		return src, nil
+	}
 	if root == "" {
-		return false, nil
+		return nil, nil
 	}
 	root, err := filepath.Abs(root)
 	if err != nil {
-		return false, errors.New("signing directory is invalid")
+		return nil, errors.New("signing directory is invalid")
 	}
 	if _, err := os.Stat(root); err != nil {
-		return false, errors.New("signing directory is unavailable")
+		return nil, errors.New("signing directory is unavailable")
 	}
-	dir := filepath.Join(root, variantID)
-	raw, err := os.ReadFile(filepath.Join(dir, "policy.json"))
+	src := &signingSource{dir: filepath.Join(root, variantID)}
+	raw, err := os.ReadFile(filepath.Join(src.dir, "policy.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, errors.New("could not read the variant signing policy")
+		return nil, errors.New("could not read the variant signing policy")
 	}
-	var policy releaseSigningPolicy
-	if err := json.Unmarshal(raw, &policy); err != nil || policy.Platform != platform {
-		return false, errors.New("variant signing policy is invalid")
+	if err := json.Unmarshal(raw, &src.policy); err != nil || src.policy.Platform != platform {
+		return nil, errors.New("variant signing policy is invalid")
 	}
+	return src, nil
+}
+
+// prepareSignedRelease signs filename in place when the variant has a signing
+// policy. It reports whether a policy applied and whether the file is notarized.
+func prepareSignedRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, variantID, platform, filename string, settings store.SystemSettings) (bool, bool, error) {
+	src, err := findSigningSource(db, cfg.Server.SigningDir, variantID, platform)
+	if err != nil || src == nil {
+		return false, false, err
+	}
+	policy, dir := src.policy, src.dir
 	input, err := filepath.Abs(filename)
 	if err != nil {
-		return false, errors.New("installation package path is invalid")
+		return true, false, errors.New("installation package path is invalid")
 	}
 	work, err := os.MkdirTemp(filepath.Dir(input), ".signing-")
 	if err != nil {
-		return false, errors.New("could not create a private signing directory")
+		return true, false, errors.New("could not create a private signing directory")
 	}
 	defer os.RemoveAll(work)
+	if src.fromDB {
+		dir = filepath.Join(work, "materials")
+		if err := writeSigningMaterials(dir, cfg.Server.SecretKey, platform, src.secrets); err != nil {
+			return true, false, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Minute)
 	defer cancel()
 
@@ -75,21 +115,25 @@ func prepareSignedRelease(ctx context.Context, root, variantID, platform, filena
 	case "android":
 		replace, err = signAndroidRelease(ctx, work, dir, input, output, policy)
 	case "ios":
-		replace, err = signIOSRelease(ctx, work, dir, input, output, policy.Identifier)
+		var fetch func(string, *x509.Certificate) ([]byte, error)
+		if src.fromDB {
+			fetch = adHocProfileFetcher(db, cfg.Server.SecretKey, settings, variantID)
+		}
+		replace, err = signIOSRelease(ctx, work, dir, input, output, policy.Identifier, fetch)
 	case "macos":
 		replace, err = notarizeMacRelease(ctx, work, dir, input, output, settings)
 	default:
-		return false, errors.New("the variant platform does not support automatic signing")
+		return true, false, errors.New("the variant platform does not support automatic signing")
 	}
 	if err != nil {
-		return false, err
+		return true, false, err
 	}
 	if replace {
 		if err := os.Rename(output, input); err != nil {
-			return false, errors.New("could not save the processed installation package")
+			return true, false, errors.New("could not save the processed installation package")
 		}
 	}
-	return platform == "macos", nil
+	return true, platform == "macos", nil
 }
 
 func signAndroidRelease(ctx context.Context, work, dir, input, output string, policy releaseSigningPolicy) (bool, error) {
@@ -179,24 +223,40 @@ func unsignedAPK(filename string) (bool, error) {
 	return false, errors.New("could not determine APK signing state")
 }
 
-func signIOSRelease(ctx context.Context, work, dir, input, output, identifier string) (bool, error) {
+// signIOSRelease re-signs Ad Hoc IPAs for Ad Hoc distribution; other builds
+// are published as uploaded. fetchProfile is set only for database-managed
+// signing, which also accepts unsigned and development IPAs, requires
+// extensions under the bound bundle ID, and replaces missing or invalid profiles.
+func signIOSRelease(ctx context.Context, work, dir, input, output, identifier string, fetchProfile func(string, *x509.Certificate) ([]byte, error)) (bool, error) {
 	bundles, err := readIPABundles(input, identifier)
 	if err != nil {
 		return false, err
 	}
+	managed := fetchProfile != nil
 	main := bundles[identifier]
-	if len(main) == 0 {
+	if len(main) == 0 && !managed {
 		return false, errors.New("IPA has no embedded profile to identify its distribution type")
 	}
-	var current map[string]any
-	if _, err := plist.Unmarshal(extractPlistFromCMS(main), &current); err != nil {
-		return false, errors.New("IPA embedded provisioning profile could not be read")
+	if len(main) > 0 {
+		var current map[string]any
+		if _, err := plist.Unmarshal(extractPlistFromCMS(main), &current); err != nil {
+			return false, errors.New("IPA embedded provisioning profile could not be read")
+		}
+		if t := determineProfileType(current); t != "ad-hoc" && (!managed || t != "development") {
+			return false, nil
+		}
 	}
-	if determineProfileType(current) != "ad-hoc" {
-		return false, nil
+	for id := range bundles {
+		if managed && id != identifier && !strings.HasPrefix(id, identifier+".") {
+			return false, fmt.Errorf("extension bundle ID %s is not under the signed bundle ID %s", id, identifier)
+		}
 	}
 	bundlePath := filepath.Join(work, "distribution.pem")
-	if runSigningTool(ctx, work, "openssl", "pkcs12", "-in", filepath.Join(dir, "distribution.p12"),
+	// A certificate Fenfa requested itself is staged as PEM, not p12.
+	generated := filepath.Join(dir, "distribution.pem")
+	if _, err := os.Stat(generated); managed && err == nil {
+		bundlePath = generated
+	} else if runSigningTool(ctx, work, "openssl", "pkcs12", "-in", filepath.Join(dir, "distribution.p12"),
 		"-passin", "file:"+filepath.Join(dir, "password"), "-noenc", "-out", bundlePath) != nil {
 		return false, errors.New("could not open the iOS distribution identity")
 	}
@@ -228,6 +288,14 @@ func signIOSRelease(ctx context.Context, work, dir, input, output, identifier st
 	for _, id := range ids {
 		pPath := filepath.Join(dir, "profiles", id+".mobileprovision")
 		prof, err := os.ReadFile(pPath)
+		if (err != nil || !validAdHocProfile(prof, id, cert)) && fetchProfile != nil {
+			if prof, err = fetchProfile(id, cert); err != nil {
+				return false, fmt.Errorf("could not create an Ad Hoc profile for %s: %w", id, err)
+			}
+			if err = os.WriteFile(pPath, prof, 0o600); err != nil {
+				return false, errors.New("could not stage the Ad Hoc profile")
+			}
+		}
 		if err != nil || !validAdHocProfile(prof, id, cert) {
 			return false, fmt.Errorf("valid Ad Hoc profile matching the signing certificate is required for %s", id)
 		}

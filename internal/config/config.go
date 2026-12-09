@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,9 @@ type Config struct {
 		DevProxyAdmin    string   `json:"dev_proxy_admin"`
 		MCPEnabled       bool     `json:"mcp_enabled"`
 		SigningDir       string   `json:"signing_dir"`
+		// SecretKey encrypts signing material in the database. It is read
+		// only from FENFA_SECRET_KEY so it never lands in config files or /data.
+		SecretKey []byte `json:"-"`
 	} `json:"server"`
 	Auth struct {
 		UploadTokens []string `json:"upload_tokens"`
@@ -112,6 +116,13 @@ func applyEnv(c *Config) error {
 			return errors.New("FENFA_MCP_ENABLED must be true or false")
 		}
 		c.Server.MCPEnabled = enabled
+	}
+	if v := os.Getenv("FENFA_SECRET_KEY"); v != "" {
+		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(v))
+		if err != nil || len(key) != 32 {
+			return errors.New("FENFA_SECRET_KEY must be 32 random bytes in base64 (openssl rand -base64 32)")
+		}
+		c.Server.SecretKey = key
 	}
 	return nil
 }

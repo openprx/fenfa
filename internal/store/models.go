@@ -173,3 +173,21 @@ type ProvisioningProfile struct {
 	Entitlements         string    `gorm:"type:text" json:"entitlements"`
 	CreatedAt            time.Time `json:"created_at"`
 }
+
+// SigningPolicy turns on server-side signing for one variant. Identifier is
+// the bundle ID or package name the admin allows Fenfa to sign for it.
+type SigningPolicy struct {
+	VariantID  string    `gorm:"primaryKey;size:64" json:"variant_id"`
+	Identifier string    `gorm:"size:255" json:"identifier"`
+	KeyAlias   string    `gorm:"size:255" json:"key_alias"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// SigningSecret is one AES-256-GCM sealed signing file. Scope is "team" for
+// Apple identities shared by every variant, or a variant ID.
+type SigningSecret struct {
+	Scope      string    `gorm:"primaryKey;size:64" json:"scope"`
+	Name       string    `gorm:"primaryKey;size:255" json:"name"`
+	Ciphertext []byte    `json:"-"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}

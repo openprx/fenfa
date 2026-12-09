@@ -52,7 +52,7 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 ## 配置与架构
 
-完整配置见 [`docs/config.example.json`](docs/config.example.json)，路由见 [`internal/server/router.go`](internal/server/router.go)，CLI 契约见 `fenfa schema`。环境变量：`FENFA_PORT`、`FENFA_DATA_DIR`、`FENFA_PRIMARY_DOMAIN`、`FENFA_MCP_ENABLED`、`FENFA_ADMIN_TOKEN`、`FENFA_UPLOAD_TOKEN`、`FENFA_SIGNING_DIR`（策略与凭证见 [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)，容器 UID `10001`）。
+完整配置见 [`docs/config.example.json`](docs/config.example.json)，路由见 [`internal/server/router.go`](internal/server/router.go)，CLI 契约见 `fenfa schema`。环境变量：`FENFA_PORT`、`FENFA_DATA_DIR`、`FENFA_PRIMARY_DOMAIN`、`FENFA_MCP_ENABLED`、`FENFA_ADMIN_TOKEN`、`FENFA_UPLOAD_TOKEN`、`FENFA_SIGNING_DIR`（策略与凭证见 [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)，容器 UID `10001`）、`FENFA_SECRET_KEY`（32 字节随机值的 base64，用 `openssl rand -base64 32` 生成；用于加密 `/admin/api/signing/secrets` 管理的签名材料，数据库里有配置的变体优先于 `FENFA_SIGNING_DIR`；`POST /admin/api/signing/ios-certificate` 用系统设置里的 App Store Connect 密钥申请 Apple Distribution 证书并存入其中，会占用团队有限的证书名额）。
 
 - `cmd/fenfa`、`internal/cli`、`internal/client` — 独立纯 Go CLI 与 HTTP SDK
 - `cmd/server`、`internal/server`、`internal/store`、`internal/web` — Gin 服务端、SQLite/GORM 与内嵌前端
