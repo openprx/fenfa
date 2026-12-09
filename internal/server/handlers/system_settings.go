@@ -29,15 +29,18 @@ type SystemSettingsResponse struct {
 	UploadDomain string `json:"upload_domain,omitempty"`
 
 	// S3/R2 configuration (no secrets)
-	S3Configured bool   `json:"s3_configured"`
-	S3Endpoint   string `json:"s3_endpoint,omitempty"`
-	S3Bucket     string `json:"s3_bucket,omitempty"`
-	S3PublicURL  string `json:"s3_public_url,omitempty"`
+	S3Configured   bool   `json:"s3_configured"`
+	S3AccessKeySet bool   `json:"s3_access_key_set"`
+	S3Endpoint     string `json:"s3_endpoint,omitempty"`
+	S3Bucket       string `json:"s3_bucket,omitempty"`
+	S3PublicURL    string `json:"s3_public_url,omitempty"`
 
 	// Apple API configuration status (not credentials)
-	AppleConfigured bool   `json:"apple_configured"`
-	AppleKeyID      string `json:"apple_key_id,omitempty"`  // Only show ID, not full credentials
-	AppleTeamID     string `json:"apple_team_id,omitempty"` // Only show ID
+	AppleConfigured    bool   `json:"apple_configured"`
+	ApplePrivateKeySet bool   `json:"apple_private_key_set"`
+	AppleKeyID         string `json:"apple_key_id,omitempty"` // Only show ID, not full credentials
+	AppleIssuerID      string `json:"apple_issuer_id,omitempty"`
+	AppleTeamID        string `json:"apple_team_id,omitempty"` // Only show ID
 }
 
 // SystemSettingsUpdateRequest represents the API request for updating system settings
@@ -100,19 +103,22 @@ func GetSystemSettings(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		response := SystemSettingsResponse{
-			PrimaryDomain:    settings.PrimaryDomain,
-			SecondaryDomains: secondaryDomains,
-			Organization:     settings.Organization,
-			UpdatedAt:        settings.UpdatedAt.Format(time.RFC3339),
-			StorageType:      storageType,
-			UploadDomain:     settings.UploadDomain,
-			S3Configured:     s3Configured,
-			S3Endpoint:       settings.S3Endpoint,
-			S3Bucket:         settings.S3Bucket,
-			S3PublicURL:      settings.S3PublicURL,
-			AppleConfigured:  appleConfigured,
-			AppleKeyID:       settings.AppleKeyID,
-			AppleTeamID:      settings.AppleTeamID,
+			PrimaryDomain:      settings.PrimaryDomain,
+			SecondaryDomains:   secondaryDomains,
+			Organization:       settings.Organization,
+			UpdatedAt:          settings.UpdatedAt.Format(time.RFC3339),
+			StorageType:        storageType,
+			UploadDomain:       settings.UploadDomain,
+			S3Configured:       s3Configured,
+			S3AccessKeySet:     settings.S3AccessKey != "",
+			S3Endpoint:         settings.S3Endpoint,
+			S3Bucket:           settings.S3Bucket,
+			S3PublicURL:        settings.S3PublicURL,
+			AppleConfigured:    appleConfigured,
+			ApplePrivateKeySet: settings.ApplePrivateKey != "",
+			AppleKeyID:         settings.AppleKeyID,
+			AppleIssuerID:      settings.AppleIssuerID,
+			AppleTeamID:        settings.AppleTeamID,
 		}
 
 		c.JSON(http.StatusOK, gin.H{
@@ -317,19 +323,22 @@ func UpdateSystemSettings(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		response := SystemSettingsResponse{
-			PrimaryDomain:    settings.PrimaryDomain,
-			SecondaryDomains: updatedSecondaryDomains,
-			Organization:     settings.Organization,
-			UpdatedAt:        settings.UpdatedAt.Format(time.RFC3339),
-			StorageType:      storageType,
-			UploadDomain:     settings.UploadDomain,
-			S3Configured:     s3Configured,
-			S3Endpoint:       settings.S3Endpoint,
-			S3Bucket:         settings.S3Bucket,
-			S3PublicURL:      settings.S3PublicURL,
-			AppleConfigured:  appleConfigured,
-			AppleKeyID:       settings.AppleKeyID,
-			AppleTeamID:      settings.AppleTeamID,
+			PrimaryDomain:      settings.PrimaryDomain,
+			SecondaryDomains:   updatedSecondaryDomains,
+			Organization:       settings.Organization,
+			UpdatedAt:          settings.UpdatedAt.Format(time.RFC3339),
+			StorageType:        storageType,
+			UploadDomain:       settings.UploadDomain,
+			S3Configured:       s3Configured,
+			S3AccessKeySet:     settings.S3AccessKey != "",
+			S3Endpoint:         settings.S3Endpoint,
+			S3Bucket:           settings.S3Bucket,
+			S3PublicURL:        settings.S3PublicURL,
+			AppleConfigured:    appleConfigured,
+			ApplePrivateKeySet: settings.ApplePrivateKey != "",
+			AppleKeyID:         settings.AppleKeyID,
+			AppleIssuerID:      settings.AppleIssuerID,
+			AppleTeamID:        settings.AppleTeamID,
 		}
 
 		c.JSON(http.StatusOK, gin.H{

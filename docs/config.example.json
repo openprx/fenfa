@@ -1,6 +1,7 @@
 {
   "server": {
     "port": "8000",
+    "mcp_enabled": false,
     "primary_domain": "https://dist.example.com",
     "secondary_domains": [
       "https://cdn1.example.com",
@@ -14,8 +15,8 @@
     "dev_proxy_admin": ""
   },
   "auth": {
-    "upload_tokens": ["dev-upload-token"],
-    "admin_tokens": ["dev-admin-token"]
+    "upload_tokens": [],
+    "admin_tokens": []
   }
 }
 

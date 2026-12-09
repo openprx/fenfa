@@ -59,6 +59,7 @@ type Release struct {
 	FileName      string    `gorm:"size:255" json:"file_name"`
 	FileExt       string    `gorm:"size:32" json:"file_ext"`
 	MimeType      string    `gorm:"size:128" json:"mime_type"`
+	Notarized     bool      `json:"notarized"`
 	DownloadCount int64     `gorm:"index" json:"download_count"`
 	Channel       string    `gorm:"size:64" json:"channel"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -143,12 +144,15 @@ type SystemSettings struct {
 
 // UDIDNonce stores one-time nonces for UDID callback verification
 type UDIDNonce struct {
-	Nonce     string    `gorm:"primaryKey;size:64"`
-	AppID     string    `gorm:"size:64;index"` // Legacy field kept for compatibility.
-	VariantID string    `gorm:"size:64;index" json:"variant_id"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `gorm:"index" json:"expires_at"`
-	Used      bool      `gorm:"default:false;index" json:"used"`
+	Nonce            string    `gorm:"primaryKey;size:64"`
+	AppID            string    `gorm:"size:64;index"` // Legacy field kept for compatibility.
+	VariantID        string    `gorm:"size:64;index" json:"variant_id"`
+	ReleaseID        string    `gorm:"size:64" json:"-"`
+	DeviceID         string    `gorm:"size:64" json:"-"`
+	BrowserTokenHash string    `gorm:"size:64;index" json:"-"`
+	CreatedAt        time.Time `json:"created_at"`
+	ExpiresAt        time.Time `gorm:"index" json:"expires_at"`
+	Used             bool      `gorm:"default:false;index" json:"used"`
 }
 
 // ProvisioningProfile stores iOS provisioning profile information extracted from IPA

@@ -2,7 +2,12 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
 	"os"
+	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -17,6 +22,8 @@ type Config struct {
 		DBPath           string   `json:"db_path"`
 		DevProxyFront    string   `json:"dev_proxy_front"`
 		DevProxyAdmin    string   `json:"dev_proxy_admin"`
+		MCPEnabled       bool     `json:"mcp_enabled"`
+		SigningDir       string   `json:"signing_dir"`
 	} `json:"server"`
 	Auth struct {
 		UploadTokens []string `json:"upload_tokens"`
@@ -32,41 +39,69 @@ func Default() *Config {
 	c.Server.Organization = "Fenfa Distribution"
 	c.Server.BundleIDPrefix = "com.fenfa.profile"
 	c.Server.DataDir = "data"
-	c.Server.DBPath = "data/fenfa.db"
-	c.Auth.UploadTokens = []string{"dev-upload-token"}
-	c.Auth.AdminTokens = []string{"dev-admin-token"}
 	return c
 }
 
+// Load reads a named file, or uses config.json when present if path is empty.
 func Load(path string) (*Config, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		// not found -> defaults
-		c := Default()
-		applyEnv(c)
-		return c, nil
+	required := path != ""
+	if !required {
+		path = "config.json"
 	}
 	c := Default()
-	if err := json.Unmarshal(b, c); err != nil {
-		applyEnv(c)
-		return c, nil
+	b, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(b, &c); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if c == nil {
+			return nil, fmt.Errorf("parse %s: expected a configuration object", path)
+		}
+	case required || !errors.Is(err, os.ErrNotExist):
+		return nil, fmt.Errorf("read server configuration: %w", err)
 	}
-	// Backward compatibility: if PrimaryDomain is empty but BaseURL is set, use BaseURL
 	if c.Server.PrimaryDomain == "" && c.Server.BaseURL != "" {
 		c.Server.PrimaryDomain = c.Server.BaseURL
 	}
-	applyEnv(c)
+	if err := applyEnv(c); err != nil {
+		return nil, err
+	}
+	if c.Server.MCPEnabled {
+		u, err := url.Parse(c.GetPrimaryDomain())
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+			u.User != nil || (u.Path != "" && u.EscapedPath() != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return nil, errors.New("MCP requires server.primary_domain to be an HTTP or HTTPS origin, such as https://fenfa.example.com")
+		}
+	}
+	if len(c.Auth.AdminTokens) == 0 {
+		return nil, errors.New("configure FENFA_ADMIN_TOKEN or auth.admin_tokens before starting the server")
+	}
+	for _, group := range [][]string{c.Auth.AdminTokens, c.Auth.UploadTokens} {
+		for _, token := range group {
+			switch strings.TrimSpace(token) {
+			case "", "dev-admin-token", "dev-upload-token", "change-me":
+				return nil, errors.New("server credentials contain an empty or example token; provide your own token")
+			}
+		}
+	}
 	return c, nil
 }
 
 // applyEnv overrides config values with environment variables if set.
-func applyEnv(c *Config) {
+func applyEnv(c *Config) error {
 	if v := os.Getenv("FENFA_PORT"); v != "" {
 		c.Server.Port = v
 	}
 	if v := os.Getenv("FENFA_DATA_DIR"); v != "" {
 		c.Server.DataDir = v
-		c.Server.DBPath = v + "/fenfa.db"
+		c.Server.DBPath = ""
+	}
+	if v := os.Getenv("FENFA_DB_PATH"); v != "" {
+		c.Server.DBPath = v
+	}
+	if v := os.Getenv("FENFA_SIGNING_DIR"); v != "" {
+		c.Server.SigningDir = v
 	}
 	if v := os.Getenv("FENFA_PRIMARY_DOMAIN"); v != "" {
 		c.Server.PrimaryDomain = v
@@ -77,6 +112,14 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("FENFA_UPLOAD_TOKEN"); v != "" {
 		c.Auth.UploadTokens = []string{v}
 	}
+	if v := os.Getenv("FENFA_MCP_ENABLED"); v != "" {
+		enabled, err := strconv.ParseBool(v)
+		if err != nil {
+			return errors.New("FENFA_MCP_ENABLED must be true or false")
+		}
+		c.Server.MCPEnabled = enabled
+	}
+	return nil
 }
 
 // GetPrimaryDomain returns the primary domain for Apple communication

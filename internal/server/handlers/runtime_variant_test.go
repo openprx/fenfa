@@ -184,50 +184,113 @@ func TestIOSManifestUsesVariantIdentifierAndProductName(t *testing.T) {
 	}
 }
 
-func TestUDIDCallbackBindsDeviceToVariantID(t *testing.T) {
+func TestUDIDRegistrationReusesDeviceAcrossProducts(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := openRuntimeTestDB(t)
 	cfg := config.Default()
 	cfg.Server.PrimaryDomain = "https://download.example.com"
-	product, variant, _ := seedRuntimeVariantFixture(t, db, "ios")
-
-	nonce := store.UDIDNonce{
-		Nonce:     "nonce_variant",
-		VariantID: variant.ID,
-		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(10 * time.Minute),
+	product, variant, release := seedRuntimeVariantFixture(t, db, "ios")
+	secondProduct, secondVariant, secondRelease := seedRuntimeVariantFixture(t, db, "windows")
+	if err := db.Model(&secondVariant).Update("platform", "ios").Error; err != nil {
+		t.Fatal(err)
 	}
-	if err := db.Create(&nonce).Error; err != nil {
-		t.Fatalf("create nonce: %v", err)
+	for _, profile := range []store.ProvisioningProfile{
+		{ID: "profile_first", ReleaseID: release.ID, ProvisionedDevices: `["ABC-123"]`},
+		{ID: "profile_second", ReleaseID: secondRelease.ID, ProvisionedDevices: `["ABC-456"]`},
+	} {
+		if err := db.Create(&profile).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := gin.New()
+	r.GET("/udid/profile.mobileconfig", UDIDProfile(db, cfg))
+	r.POST("/udid/callback", UDIDCallback(db, cfg))
+	r.GET("/udid/status", UDIDStatus(db))
+	r.PATCH("/devices/:id", AdminRenameIOSDevice(db))
+
+	request := func(method, path, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		for _, cookie := range cookies {
+			req.AddCookie(cookie)
+		}
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		return rr
 	}
 
 	body := `<?xml version="1.0"?><plist><dict><key>UDID</key><string>ABC-123</string><key>PRODUCT</key><string>iPhone15,3</string><key>VERSION</key><string>17.4</string><key>DEVICE_NAME</key><string>Test iPhone</string></dict></plist>`
-	rr := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rr)
-	req := httptest.NewRequest(http.MethodPost, "/udid/callback?nonce="+nonce.Nonce, strings.NewReader(body))
-	req.Header.Set("User-Agent", "Profile Service")
-	req.Header.Set("X-Forwarded-Proto", "https")
-	c.Request = req
-
-	UDIDCallback(db, cfg)(c)
-
-	if rr.Code != http.StatusMovedPermanently {
-		t.Fatalf("expected status 301, got %d body=%s", rr.Code, rr.Body.String())
+	enroll := func(target store.Variant, build store.Release, slug string) (*http.Cookie, string) {
+		t.Helper()
+		rr := request(http.MethodGet, "/udid/profile.mobileconfig?variant="+target.ID+"&release="+build.ID, "")
+		cookies := rr.Result().Cookies()
+		if rr.Code != 200 || len(cookies) != 1 || cookies[0].Name != pendingDeviceCookie || !cookies[0].Secure || !cookies[0].HttpOnly {
+			t.Fatalf("invalid registration response: %d", rr.Code)
+		}
+		var registration store.UDIDNonce
+		if err := db.Take(&registration, "browser_token_hash = ?", deviceTokenHash(cookies[0].Value)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(rr.Body.String(), cfg.GetBundleIDPrefix()+".profile-service") || strings.Contains(rr.Body.String(), cookies[0].Value) {
+			t.Fatal("profile must use the site identifier and exclude the browser token")
+		}
+		rr = request(http.MethodPost, "/udid/callback?nonce="+registration.Nonce+"&variant=ignored", body)
+		location := rr.Header().Get("Location")
+		if rr.Code != 301 || !strings.Contains(location, "/products/"+slug) || !strings.Contains(location, "variant="+target.ID) {
+			t.Fatalf("invalid callback redirect: %d %s", rr.Code, location)
+		}
+		return cookies[0], registration.Nonce
 	}
 
+	pending, nonce := enroll(variant, release, product.Slug)
 	var binding store.DeviceAppBinding
 	if err := db.Where("variant_id = ?", variant.ID).Take(&binding).Error; err != nil {
 		t.Fatalf("expected variant binding: %v", err)
 	}
-	if binding.VariantID != variant.ID {
-		t.Fatalf("expected binding variant_id %q, got %q", variant.ID, binding.VariantID)
+	firstStatus := "/udid/status?variant=" + variant.ID + "&release=" + release.ID
+	secondStatus := "/udid/status?variant=" + secondVariant.ID + "&release=" + secondRelease.ID
+	checkStatus := func(rr *httptest.ResponseRecorder, bound bool, eligibility string) {
+		t.Helper()
+		if rr.Code != 200 || !strings.Contains(rr.Body.String(), fmt.Sprintf(`"bound":%t`, bound)) ||
+			!strings.Contains(rr.Body.String(), `"eligibility":"`+eligibility+`"`) {
+			t.Fatalf("unexpected status %d: %s", rr.Code, rr.Body.String())
+		}
 	}
-	location := rr.Header().Get("Location")
-	if !strings.Contains(location, "/products/"+product.Slug) {
-		t.Fatalf("expected redirect to product page, got %q", location)
+	checkStatus(request(http.MethodGet, firstStatus+"&nonce="+nonce, ""), false, "unknown")
+	rr := request(http.MethodGet, firstStatus, "", pending)
+	checkStatus(rr, true, "eligible")
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 2 || cookies[0].Name != registeredDeviceCookie || cookies[0].MaxAge < 86400 {
+		t.Fatal("completed registration must issue a lasting site cookie")
 	}
-	if !strings.Contains(location, "variant="+variant.ID) {
-		t.Fatalf("expected redirect to include variant id, got %q", location)
+	checkStatus(request(http.MethodGet, secondStatus, "", cookies[0]), true, "unavailable")
+	if err := db.Model(&store.ProvisioningProfile{}).Where("release_id = ?", secondRelease.ID).
+		Update("provisioned_devices", `["ABC-123"]`).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkStatus(request(http.MethodGet, secondStatus, "", cookies[0]), true, "eligible")
+	if err := db.Model(&store.ProvisioningProfile{}).Where("release_id = ?", secondRelease.ID).
+		Update("provisions_all_devices", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkStatus(request(http.MethodGet, secondStatus, ""), false, "eligible")
+
+	if err := db.Model(&store.IOSDevice{}).Where("id = ?", binding.DeviceID).Update("apple_registered", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	renamePath := "/devices/" + binding.DeviceID
+	if rr := request(http.MethodPatch, renamePath, `{"device_name":"   "}`); rr.Code != 400 {
+		t.Fatalf("empty name: got %d", rr.Code)
+	}
+	if rr := request(http.MethodPatch, renamePath, `{"device_name":" QA iPad "}`); rr.Code != 200 {
+		t.Fatalf("rename: got %d %s", rr.Code, rr.Body.String())
+	}
+	enroll(secondVariant, secondRelease, secondProduct.Slug)
+	var device store.IOSDevice
+	if err := db.First(&device, "id = ?", binding.DeviceID).Error; err != nil || device.DeviceName != "QA iPad" || !device.AppleRegistered {
+		t.Fatalf("registration must preserve the local name and Apple status: %v", err)
 	}
 }
 

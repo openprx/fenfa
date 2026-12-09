@@ -9,11 +9,19 @@ import (
 	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/server/handlers"
 	"github.com/openprx/fenfa/internal/server/middleware"
+	web "github.com/openprx/fenfa/internal/web"
 )
 
 func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	// Static served in main, still ok to keep here if needed
 	g.GET("/healthz", handlers.Healthz(db))
+	g.GET("/api/whoami", middleware.RequireToken(cfg, "upload"), handlers.WhoAmI(cfg))
+	if cfg.Server.MCPEnabled {
+		mcpHandler := gin.WrapH(mcpHTTPHandler(db, cfg))
+		g.POST("/mcp", mcpHandler)
+		g.GET("/mcp", mcpHandler)
+		g.DELETE("/mcp", mcpHandler)
+	}
 
 	// Public HTML + JSON
 	g.GET("/apps/:appID", func(c *gin.Context) {
@@ -28,7 +36,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 			c.Redirect(http.StatusTemporaryRedirect, target)
 			return
 		}
-		handlers.ProductDetail(db)(c)
+		serveSPA(web.Front(), c)
 	})
 	g.GET("/api/apps/:appID", handlers.AppDetailJSON(db, cfg))
 	g.GET("/api/products/:productID", handlers.ProductDetailJSON(db, cfg))
@@ -77,23 +85,25 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	// JSON
 	admin.GET("/api/events", handlers.AdminListEvents(db))
 	admin.GET("/api/ios_devices", handlers.AdminListIOSDevices(db))
+	admin.PATCH("/api/ios_devices/:id", handlers.AdminRenameIOSDevice(db))
 	admin.GET("/api/ios_variants", handlers.AdminListIOSVariants(db))
+	admin.GET("/api/variants", handlers.AdminListVariants(db))
 	// Exports
 
 	// List apps
 	admin.GET("/api/apps", handlers.AdminListApps(db))
 	// Get single app with releases and provisioning profiles
-		admin.GET("/api/apps/:appID", handlers.AdminGetApp(db))
-		admin.GET("/api/products", handlers.AdminListProducts(db))
-		admin.POST("/api/products", handlers.AdminCreateProduct(db))
-		admin.GET("/api/products/:productID", handlers.AdminGetProduct(db))
-		admin.PUT("/api/products/:productID", handlers.AdminUpdateProduct(db))
-		admin.POST("/api/products/:productID/variants", handlers.AdminCreateVariant(db))
-		admin.GET("/api/variants/:variantID/stats", handlers.AdminGetVariantStats(db))
-		admin.PUT("/api/variants/:variantID", handlers.AdminUpdateVariant(db))
-		admin.DELETE("/api/products/:productID", handlers.AdminDeleteProduct(db))
-		admin.DELETE("/api/variants/:variantID", handlers.AdminDeleteVariant(db))
-		admin.DELETE("/api/releases/:releaseID", handlers.AdminDeleteRelease(db))
+	admin.GET("/api/apps/:appID", handlers.AdminGetApp(db))
+	admin.GET("/api/products", handlers.AdminListProducts(db))
+	admin.POST("/api/products", handlers.AdminCreateProduct(db))
+	admin.GET("/api/products/:productID", handlers.AdminGetProduct(db))
+	admin.PUT("/api/products/:productID", handlers.AdminUpdateProduct(db))
+	admin.POST("/api/products/:productID/variants", handlers.AdminCreateVariant(db))
+	admin.GET("/api/variants/:variantID/stats", handlers.AdminGetVariantStats(db))
+	admin.PUT("/api/variants/:variantID", handlers.AdminUpdateVariant(db))
+	admin.DELETE("/api/products/:productID", handlers.AdminDeleteProduct(db))
+	admin.DELETE("/api/variants/:variantID", handlers.AdminDeleteVariant(db))
+	admin.DELETE("/api/releases/:releaseID", handlers.AdminDeleteRelease(db))
 
 	// App publish/unpublish
 	admin.PUT("/api/apps/:appID/publish", handlers.PublishApp(db))
@@ -116,18 +126,17 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	admin.GET("/exports/events.csv", handlers.ExportEvents(db))
 	admin.GET("/exports/ios_devices.csv", handlers.ExportIOSDevices(db))
 
-	// Template test route
 	g.GET("/", func(c *gin.Context) {
-		c.HTML(http.StatusOK, "app.html", gin.H{"Title": "fenfa", "Message": "It works"})
+		c.Redirect(http.StatusFound, "/admin")
 	})
 
-	// Admin HTML page (public page; exports under /admin/exports require token)
+	// Admin SPA (public page; exports under /admin/exports require token)
 	g.GET("/admin", func(c *gin.Context) {
 		if cfg.Server.DevProxyAdmin != "" {
 			target := cfg.Server.DevProxyAdmin + "/"
 			c.Redirect(http.StatusTemporaryRedirect, target)
 			return
 		}
-		c.HTML(http.StatusOK, "admin.html", gin.H{"Title": "Modern distribution"})
+		serveSPA(web.Admin(), c)
 	})
 }

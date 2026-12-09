@@ -3,13 +3,43 @@ package handlers
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
 	"github.com/openprx/fenfa/internal/store"
 )
+
+func AdminRenameIOSDevice(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var input struct {
+			Name string `json:"device_name"`
+		}
+		if err := c.ShouldBindJSON(&input); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "BAD_REQUEST", "message": "请输入设备名称"}})
+			return
+		}
+		name := strings.TrimSpace(input.Name)
+		if name == "" || utf8.RuneCountInString(name) > 128 || strings.ContainsFunc(name, unicode.IsControl) {
+			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "BAD_REQUEST", "message": "设备名称须为 1 至 128 个字符，且不能包含控制字符"}})
+			return
+		}
+		result := db.WithContext(c.Request.Context()).Model(&store.IOSDevice{}).
+			Where("id = ?", c.Param("id")).Update("device_name", name)
+		switch {
+		case result.Error != nil:
+			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "DB", "message": "设备名称保存失败"}})
+		case result.RowsAffected == 0:
+			c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": gin.H{"code": "DEVICE_NOT_FOUND", "message": "设备不存在"}})
+		default:
+			c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{"device_name": name}})
+		}
+	}
+}
 
 // AdminListIOSDevices returns a JSON list of iOS devices (UDIDs) with basic filters
 func AdminListIOSDevices(db *gorm.DB) gin.HandlerFunc {
@@ -77,19 +107,53 @@ func AdminListIOSDevices(db *gorm.DB) gin.HandlerFunc {
 		items := make([]gin.H, 0, len(ds))
 		for _, d := range ds {
 			items = append(items, gin.H{
-				"id":                   d.ID,
-				"udid":                 d.UDID,
-				"device_name":          d.DeviceName,
-				"model":                d.Model,
-				"os_version":           d.OSVersion,
-				"created_at":           d.CreatedAt,
-				"verified_at":          d.VerifiedAt,
-				"apple_registered":     d.AppleRegistered,
-				"apple_registered_at":  d.AppleRegisteredAt,
-				"apple_device_id":      d.AppleDeviceID,
+				"id":                  d.ID,
+				"udid":                d.UDID,
+				"device_name":         d.DeviceName,
+				"model":               d.Model,
+				"os_version":          d.OSVersion,
+				"created_at":          d.CreatedAt,
+				"verified_at":         d.VerifiedAt,
+				"apple_registered":    d.AppleRegistered,
+				"apple_registered_at": d.AppleRegisteredAt,
+				"apple_device_id":     d.AppleDeviceID,
 			})
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{"items": items, "total": total}})
+	}
+}
+
+// AdminListVariants returns every variant grouped with its product name so
+// that admin event records can label all platforms, not only iOS.
+func AdminListVariants(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var variants []store.Variant
+		if err := db.Order("sort_order asc, created_at asc").Find(&variants).Error; err != nil {
+			c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{"items": []gin.H{}}})
+			return
+		}
+
+		var products []store.Product
+		db.Find(&products)
+		productNames := make(map[string]string, len(products))
+		for _, product := range products {
+			productNames[product.ID] = product.Name
+		}
+
+		items := make([]gin.H, 0, len(variants))
+		for _, variant := range variants {
+			items = append(items, gin.H{
+				"id":             variant.ID,
+				"platform":       variant.Platform,
+				"arch":           variant.Arch,
+				"installer_type": variant.InstallerType,
+				"identifier":     variant.Identifier,
+				"display_name":   variant.DisplayName,
+				"product_id":     variant.ProductID,
+				"product_name":   productNames[variant.ProductID],
+			})
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{"items": items}})
 	}
 }
 

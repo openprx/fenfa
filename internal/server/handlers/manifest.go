@@ -68,16 +68,10 @@ func IOSManifest(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 
-		// Get primary domain from database settings, fallback to config
-		base := cfg.GetPrimaryDomain()
-		var settings store.SystemSettings
-		if err := db.Where("id = ?", "default").First(&settings).Error; err == nil {
-			if settings.PrimaryDomain != "" {
-				base = settings.PrimaryDomain
-			}
-		}
-
-		dl := fmt.Sprintf("%s/d/%s", base, rel.ID)
+		// Resolve the public domains exactly like the product API does so that
+		// localhost or secondary download domains behave consistently.
+		domains := resolvePublicDomains(c, db, cfg)
+		dl := fmt.Sprintf("%s/d/%s", domains.DownloadBase, rel.ID)
 
 		ver := rel.Version
 		if rel.Build > 0 && ver != "" {

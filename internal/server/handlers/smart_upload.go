@@ -13,7 +13,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/openprx/fenfa/internal/config"
-	"github.com/openprx/fenfa/internal/store"
 )
 
 // SmartUpload handles one-step upload: saves the original file first,
@@ -21,7 +20,7 @@ import (
 //
 // Flow:
 //  1. Save the original file to a temp location (preserved intact for download)
-//  2. Copy it to a separate temp file for metadata parsing
+//  2. For APK/IPA, copy it to a separate temp file for metadata parsing
 //  3. Parse the copy to extract bundle_id, version, app_name, icon, etc.
 //  4. Delete the parse copy (may be corrupted by parsing)
 //  5. Rename the original with: {original_name}_{datetime}_{version}.{ext}
@@ -59,6 +58,7 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		origPath := origTmp.Name()
+		defer os.Remove(origPath)
 
 		src, err := file.Open()
 		if err != nil {
@@ -77,40 +77,36 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		src.Close()
 		origTmp.Close()
 
-		// Step 2: Copy to a separate file for parsing
-		parseTmp, err := os.CreateTemp("", "smart-parse-*"+ext)
-		if err != nil {
-			os.Remove(origPath)
-			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
-			return
-		}
-		parsePath := parseTmp.Name()
-		if err := copyFile(origPath, parsePath); err != nil {
-			parseTmp.Close()
-			os.Remove(parsePath)
-			os.Remove(origPath)
-			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
-			return
-		}
-		parseTmp.Close()
-
-		// Step 3: Parse the copy to extract metadata
 		var parsed gin.H
-		var parseErr error
-		switch target.Variant.Platform {
-		case "android":
-			parsed, parseErr = parseAPKFromPath(parsePath, file.Filename, file.Size)
-		case "ios":
-			parsed, parseErr = parseIPAFromPath(parsePath, file.Filename, file.Size)
-		}
+		if ext == ".apk" || ext == ".ipa" {
+			// The mobile parsers use a separate file to preserve the original package.
+			parseTmp, err := os.CreateTemp("", "smart-parse-*"+ext)
+			if err != nil {
+				os.Remove(origPath)
+				c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
+				return
+			}
+			parsePath := parseTmp.Name()
+			parseTmp.Close()
+			if err := copyFile(origPath, parsePath); err != nil {
+				os.Remove(parsePath)
+				os.Remove(origPath)
+				c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
+				return
+			}
 
-		// Step 4: Delete parse copy (may be corrupted)
-		os.Remove(parsePath)
-
-		if parseErr != nil {
-			os.Remove(origPath)
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "PARSE_ERROR", "message": parseErr.Error()}})
-			return
+			var parseErr error
+			if ext == ".apk" {
+				parsed, parseErr = parseAPKFromPath(parsePath, file.Filename, file.Size)
+			} else {
+				parsed, parseErr = parseIPAFromPath(parsePath, file.Filename, file.Size)
+			}
+			os.Remove(parsePath)
+			if parseErr != nil {
+				os.Remove(origPath)
+				c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "PARSE_ERROR", "message": parseErr.Error()}})
+				return
+			}
 		}
 
 		// Build uploadParams from parsed metadata
@@ -151,11 +147,10 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		if target.Variant.Platform == "android" && p.MinOS == "" {
 			p.MinOS = getString(parsed, "min_sdk")
 		}
-		p.IconBase64 = getString(parsed, "icon_base64")
+		p.IconBase64 = coalesceFirstNonEmpty(c.PostForm("icon_base64"), getString(parsed, "icon_base64"))
 
-		// Backfill variant identifier if it was empty
 		if target.Variant.Identifier == "" && p.Identifier != "" {
-			db.Model(&store.Variant{}).Where("id = ?", target.Variant.ID).Update("identifier", p.Identifier)
+			p.BackfillIdentifier = true
 		}
 
 		// Allow form fields to override auto-parsed values
@@ -167,6 +162,9 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		}
 		if v := c.PostForm("channel"); v != "" {
 			p.Channel = v
+		}
+		if v := c.PostForm("min_os"); v != "" {
+			p.MinOS = v
 		}
 		if v := c.PostForm("changelog"); v != "" {
 			p.Changelog = v

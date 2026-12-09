@@ -13,6 +13,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -255,5 +256,77 @@ func TestAdminGetVariantStats(t *testing.T) {
 	}
 	if first["download_count"] != float64(88) {
 		t.Fatalf("expected download count 88, got %v", first["download_count"])
+	}
+}
+
+func TestAdminProductLookupBySlug(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := openAdminProductsTestDB(t)
+	product, _ := seedAdminProduct(t, db)
+
+	getPayload := performAdminJSONRequest(t, AdminGetProduct(db), http.MethodGet, "/admin/api/products/"+product.Slug, gin.Params{
+		{Key: "productID", Value: product.Slug},
+	}, nil)
+	gotProduct := getPayload["data"].(map[string]any)["product"].(map[string]any)
+	if gotProduct["id"] != product.ID {
+		t.Fatalf("expected product id %q by slug, got %v", product.ID, gotProduct["id"])
+	}
+
+	updatePayload := performAdminJSONRequest(t, AdminUpdateProduct(db), http.MethodPut, "/admin/api/products/"+product.Slug, gin.Params{
+		{Key: "productID", Value: product.Slug},
+	}, map[string]any{
+		"description": "Updated by slug",
+	})
+	updated := updatePayload["data"].(map[string]any)["product"].(map[string]any)
+	if updated["description"] != "Updated by slug" {
+		t.Fatalf("expected updated description, got %v", updated["description"])
+	}
+
+	variantPayload := performAdminJSONRequest(t, AdminCreateVariant(db), http.MethodPost, "/admin/api/products/"+product.Slug+"/variants", gin.Params{
+		{Key: "productID", Value: product.Slug},
+	}, map[string]any{
+		"platform":       "macos",
+		"arch":           "arm64",
+		"installer_type": "dmg",
+	})
+	variant := variantPayload["data"].(map[string]any)["variant"].(map[string]any)
+	if variant["product_id"] != product.ID {
+		t.Fatalf("expected variant product_id %q, got %v", product.ID, variant["product_id"])
+	}
+}
+
+func TestWhoAmIHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Auth.AdminTokens = []string{"adm-secret"}
+	cfg.Auth.UploadTokens = []string{"up-secret"}
+
+	for _, tc := range []struct {
+		name      string
+		token     string
+		wantScope string
+	}{
+		{name: "admin token", token: "adm-secret", wantScope: "admin"},
+		{name: "upload token", token: "up-secret", wantScope: "upload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rr)
+			req := httptest.NewRequest(http.MethodGet, "/api/whoami", nil)
+			req.Header.Set("X-Auth-Token", tc.token)
+			c.Request = req
+			WhoAmI(cfg)(c)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d body=%s", rr.Code, rr.Body.String())
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			data := payload["data"].(map[string]any)
+			if data["scope"] != tc.wantScope {
+				t.Fatalf("expected scope %q, got %v", tc.wantScope, data["scope"])
+			}
+		})
 	}
 }

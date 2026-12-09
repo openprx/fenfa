@@ -20,8 +20,41 @@ func RequireToken(cfg *config.Config, scope string) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"ok": false, "error": gin.H{"code": "FORBIDDEN", "message": "invalid token"}})
 			return
 		}
+		scopes := TokenScopes(cfg, token)
+		primaryScope := "upload"
+		for _, s := range scopes {
+			if s == "admin" {
+				primaryScope = "admin"
+				break
+			}
+		}
+		c.Set("token_scope", primaryScope)
+		c.Set("token_scopes", scopes)
 		c.Next()
 	}
+}
+
+// TokenScopes returns the scopes granted to token ("upload", "admin").
+func TokenScopes(cfg *config.Config, token string) []string {
+	if token == "" {
+		return nil
+	}
+	isAdmin := false
+	for _, t := range cfg.Auth.AdminTokens {
+		if t == token {
+			isAdmin = true
+			break
+		}
+	}
+	if isAdmin {
+		return []string{"upload", "admin"}
+	}
+	for _, t := range cfg.Auth.UploadTokens {
+		if t == token {
+			return []string{"upload"}
+		}
+	}
+	return nil
 }
 
 func allowedScope(cfg *config.Config, scope, token string) bool {

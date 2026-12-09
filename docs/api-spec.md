@@ -2,7 +2,7 @@
 
 ## Response Format
 
-All JSON responses use a unified structure:
+REST JSON responses use a unified structure:
 
 ```json
 // Success
@@ -14,10 +14,16 @@ All JSON responses use a unified structure:
 
 ## Authentication
 
-Protected endpoints require `X-Auth-Token` header. Two token scopes:
+Protected REST endpoints require the `X-Auth-Token` header. Two token scopes:
 
 - **upload** — can upload builds
 - **admin** — full admin access (includes upload)
+
+### Remote MCP
+
+When `server.mcp_enabled` is true, `/mcp` accepts MCP Streamable HTTP requests. Use `Authorization: Bearer <admin-token>` or `X-Auth-Token: <admin-token>`. Configure the credential in the MCP client host. Upload-only tokens cannot call MCP tools. Browser requests with an `Origin` header must match the configured primary origin.
+
+Use `tools/list` for the current input and output schemas. `fenfa_create_product` creates a draft, `fenfa_ensure_variant` resolves or creates a platform variant, `fenfa_inspect_product` reads variants and releases, and `fenfa_publish_product` explicitly publishes the product. Send installer files to the upload API from the build host using the standalone CLI.
 
 ## Public Endpoints
 
@@ -53,13 +59,14 @@ POST /udid/callback                                    # Called by iOS automatic
 GET  /udid/status?variant=<variantID>                  # Check if device is bound
 ```
 
-### Health Check
+### Health Check & Token Introspection
 
 ```
 GET /healthz
+GET /api/whoami         # Requires X-Auth-Token (upload or admin); returns scope & scopes
 ```
 
-Returns `{"ok": true}` if the server is running.
+Returns `{"ok": true}` if the server is running. `/api/whoami` returns `{"ok": true, "data": {"scope": "admin", "scopes": ["upload", "admin"]}}`.
 
 ## Upload
 
@@ -118,9 +125,9 @@ All admin endpoints require `X-Auth-Token` with admin scope.
 ```
 GET    /admin/api/products                              # List products
 POST   /admin/api/products                              # Create product
-GET    /admin/api/products/:productID                   # Get product with variants
-PUT    /admin/api/products/:productID                   # Update product
-DELETE /admin/api/products/:productID                   # Delete product (cascades)
+GET    /admin/api/products/:productID                   # Get product with variants (accepts ID or slug)
+PUT    /admin/api/products/:productID                   # Update product (accepts ID or slug)
+DELETE /admin/api/products/:productID                   # Delete product (cascades; accepts ID or slug)
 ```
 
 ### Variants

@@ -5,7 +5,7 @@
 #
 # Environment variables:
 #   FENFA_HOST    — Upload URL (default: http://localhost:8000)
-#   FENFA_TOKEN   — Auth token (default: dev-upload-token)
+#   FENFA_TOKEN   — Auth token (required)
 #   CHANGELOG     — Release notes
 #   CHANNEL       — Channel (default: internal)
 set -e
@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 TARGET="${1:-all}"
 HOST="${FENFA_HOST:-http://localhost:8000}"
-TOKEN="${FENFA_TOKEN:-dev-upload-token}"
+TOKEN="${FENFA_TOKEN:?set FENFA_TOKEN before uploading}"
 CHANNEL="${CHANNEL:-internal}"
 ENDPOINT="$HOST/smart-upload"
 

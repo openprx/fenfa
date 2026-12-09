@@ -54,7 +54,7 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		releaseMap := map[string][]store.Release{}
 		if len(variantIDs) > 0 {
 			var releases []store.Release
-			if err := db.Where("variant_id IN ?", variantIDs).Order("created_at desc").Find(&releases).Error; err == nil {
+			if err := db.Where("variant_id IN ?", variantIDs).Order("build desc, created_at desc").Find(&releases).Error; err == nil {
 				for _, release := range releases {
 					releaseMap[release.VariantID] = append(releaseMap[release.VariantID], release)
 				}
@@ -100,11 +100,12 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 
 		c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{
 			"product": gin.H{
-				"id":        product.ID,
-				"slug":      product.Slug,
-				"name":      product.Name,
-				"icon_url":  iconURL,
-				"published": product.Published,
+				"id":          product.ID,
+				"slug":        product.Slug,
+				"name":        product.Name,
+				"description": product.Description,
+				"icon_url":    iconURL,
+				"published":   product.Published,
 			},
 			"variants": items,
 		}})
@@ -158,82 +159,80 @@ func releasePayload(productKey, platform string, domains publicDomains, release 
 		"build":          release.Build,
 		"created_at":     release.CreatedAt,
 		"download_count": release.DownloadCount,
+		"size_bytes":     release.SizeBytes,
 		"channel":        release.Channel,
 		"min_os":         release.MinOS,
 		"changelog":      release.Changelog,
+		"notarized":      release.Notarized,
 		"actions":        releaseActions(productKey, platform, domains, release.ID),
 	}
 	return data
 }
 
-func releaseActions(productKey, platform string, domains publicDomains, releaseID string) gin.H {
-	actions := gin.H{
-		"download":     domains.DownloadBase + "/d/" + releaseID,
-		"release_page": domains.Primary + "/products/" + productKey + "?r=" + releaseID,
+type releaseActionLinks struct {
+	Download    string `json:"download"`
+	ReleasePage string `json:"release_page"`
+	IOSManifest string `json:"ios_manifest,omitempty"`
+	IOSInstall  string `json:"ios_install,omitempty"`
+}
+
+func releaseActions(productKey, platform string, domains publicDomains, releaseID string) releaseActionLinks {
+	actions := releaseActionLinks{
+		Download:    domains.DownloadBase + "/d/" + releaseID,
+		ReleasePage: domains.Primary + "/products/" + productKey + "?r=" + releaseID,
 	}
 	if strings.EqualFold(platform, "ios") {
-		manifestURL := domains.Primary + "/ios/" + releaseID + "/manifest.plist"
-		actions["ios_manifest"] = manifestURL
-		actions["ios_install"] = "itms-services://?action=download-manifest&url=" + url.QueryEscape(manifestURL)
+		actions.IOSManifest = domains.Primary + "/ios/" + releaseID + "/manifest.plist"
+		actions.IOSInstall = "itms-services://?action=download-manifest&url=" + url.QueryEscape(actions.IOSManifest)
 	}
 	return actions
 }
 
 func resolvePublicDomains(c *gin.Context, db *gorm.DB, cfg *config.Config) publicDomains {
+	return publicDomainsForRequest(db, cfg, c.Request)
+}
+
+func publicDomainsForRequest(db *gorm.DB, cfg *config.Config, req *http.Request) publicDomains {
 	primary := cfg.GetPrimaryDomain()
 	var settings store.SystemSettings
-	if err := db.Where("id = ?", "default").First(&settings).Error; err == nil && settings.PrimaryDomain != "" {
+	if err := db.Select("primary_domain", "secondary_domains").Where("id = ?", "default").First(&settings).Error; err == nil && settings.PrimaryDomain != "" && settings.PrimaryDomain != config.Default().GetPrimaryDomain() {
 		primary = settings.PrimaryDomain
 	}
 
-	downloadBase := ""
+	var secondary []string
 	if settings.SecondaryDomains != "" {
-		var secs []string
-		_ = json.Unmarshal([]byte(settings.SecondaryDomains), &secs)
-		if len(secs) > 0 && secs[0] != "" {
-			downloadBase = secs[0]
-		}
+		_ = json.Unmarshal([]byte(settings.SecondaryDomains), &secondary)
+	}
+	if len(secondary) == 0 {
+		secondary = cfg.Server.SecondaryDomains
 	}
 
-	scheme := c.GetHeader("X-Forwarded-Proto")
-	if scheme == "" && c.Request.TLS != nil {
+	scheme := "http"
+	if req != nil && (req.TLS != nil || req.Header.Get("X-Forwarded-Proto") == "https") {
 		scheme = "https"
 	}
-	if scheme == "" {
-		scheme = "http"
-	}
-
 	normalize := func(raw string) string {
-		r := strings.TrimSpace(raw)
-		if r == "" {
-			return scheme + "://" + c.Request.Host
+		r := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if !strings.HasPrefix(r, "http://") && !strings.HasPrefix(r, "https://") {
+			r = scheme + "://" + r
 		}
-		if strings.Contains(r, "localhost") || strings.Contains(r, "127.0.0.1") {
-			return scheme + "://" + c.Request.Host
-		}
-		if strings.HasPrefix(r, "http://") {
-			if scheme == "https" {
+		if req != nil {
+			u, err := url.Parse(r)
+			if err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1") {
+				return scheme + "://" + req.Host
+			}
+			if scheme == "https" && strings.HasPrefix(r, "http://") {
 				return "https://" + strings.TrimPrefix(r, "http://")
 			}
-			return r
 		}
-		if strings.HasPrefix(r, "https://") {
-			return r
-		}
-		return scheme + "://" + r
+		return r
 	}
-
-	primary = normalize(primary)
-	if downloadBase == "" {
-		downloadBase = primary
-	} else {
-		downloadBase = normalize(downloadBase)
+	domains := publicDomains{Primary: normalize(primary)}
+	domains.DownloadBase = domains.Primary
+	if len(secondary) > 0 && secondary[0] != "" {
+		domains.DownloadBase = normalize(secondary[0])
 	}
-
-	return publicDomains{
-		Primary:      primary,
-		DownloadBase: downloadBase,
-	}
+	return domains
 }
 
 func productPathKey(product store.Product) string {

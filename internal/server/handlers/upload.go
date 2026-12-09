@@ -34,21 +34,22 @@ import (
 
 // uploadParams holds the metadata for an upload operation.
 type uploadParams struct {
-	VariantID     string
-	ProductID     string
-	ProductSlug   string
-	ProductName   string
-	LegacyAppID   string
-	Platform      string
-	Identifier    string
-	Version       string
-	Build         int64
-	Channel       string
-	MinOS         string
-	Changelog     string
-	IconBase64    string
-	Filename      string // custom filename; defaults to "app.{ext}" if empty
-	SavedFilePath string // pre-saved file path; skip multipart read if set
+	VariantID          string
+	ProductID          string
+	ProductSlug        string
+	ProductName        string
+	LegacyAppID        string
+	Platform           string
+	Identifier         string
+	Version            string
+	Build              int64
+	Channel            string
+	MinOS              string
+	Changelog          string
+	IconBase64         string
+	Filename           string // custom filename; defaults to "app.{ext}" if empty
+	SavedFilePath      string // pre-saved file path; skip multipart read if set
+	BackfillIdentifier bool
 }
 
 // Upload handles multipart app package upload.
@@ -120,15 +121,22 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 		FileExt:   ext,
 		FileName:  filepath.Base(file.Filename),
 		MimeType:  contentTypeForExt(ext),
-		CreatedAt: time.Now(),
 	}
 
-	// Save file and compute SHA256
+	// Stage the package before signing or making it downloadable.
 	appDir := filepath.Join("uploads", p.ProductID, p.VariantID, release.ID)
 	if err := os.MkdirAll(appDir, 0o755); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
 		return
 	}
+	published := false
+	defer func() {
+		if !published {
+			if err := os.RemoveAll(appDir); err != nil {
+				log.Printf("[upload] failed to clean staging directory for %s: %v", release.ID, err)
+			}
+		}
+	}()
 	filename := "app" + ext
 	if p.Filename != "" {
 		filename = p.Filename
@@ -145,21 +153,6 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 			}
 			_ = os.Remove(p.SavedFilePath)
 		}
-		// Compute SHA256 from saved file
-		f, err := os.Open(destPath)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
-			return
-		}
-		h := sha256.New()
-		n, err := io.Copy(h, f)
-		f.Close()
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
-			return
-		}
-		release.SHA256 = hex.EncodeToString(h.Sum(nil))
-		release.SizeBytes = n
 	} else {
 		// Standard flow: read from multipart file
 		src, err := file.Open()
@@ -184,16 +177,13 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
 			return
 		}
-		defer dest.Close()
-		h := sha256.New()
-		if _, err := io.Copy(dest, io.TeeReader(reader, h)); err != nil {
+		_, err = io.Copy(dest, reader)
+		if closeErr := dest.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
 			return
-		}
-		release.SHA256 = hex.EncodeToString(h.Sum(nil))
-		fi, _ := os.Stat(destPath)
-		if fi != nil {
-			release.SizeBytes = fi.Size()
 		}
 	}
 	release.FileName = filename
@@ -207,30 +197,33 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 		storageType = "local"
 	}
 
-	// For iOS: extract and save provisioning profile (before S3 upload, needs local file)
+	notarized, err := prepareSignedRelease(c.Request.Context(), cfg.Server.SigningDir, p.VariantID, platform, destPath, settings)
+	if err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"ok": false, "error": gin.H{"code": "SIGNING_FAILED", "message": err.Error()}})
+		return
+	}
+	release.Notarized = notarized
+	release.SHA256, release.SizeBytes, err = hashReleaseFile(destPath)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "IO", "message": err.Error()}})
+		return
+	}
+	var profile *store.ProvisioningProfile
 	if platform == "ios" {
-		go func(releaseID, storagePath string) {
-			saveProvisioningProfile(db, releaseID, storagePath)
-		}(release.ID, destPath)
+		profile = readProvisioningProfile(release.ID, destPath)
 	}
 
-	// Optional: save app icon if provided
+	var iconData []byte
 	if iconB64 := p.IconBase64; iconB64 != "" {
 		// strip data URL prefix
 		if idx := strings.Index(iconB64, "base64,"); idx >= 0 {
 			iconB64 = iconB64[idx+7:]
 		}
-		if data, err := base64.StdEncoding.DecodeString(iconB64); err == nil && len(data) > 0 {
-			// ensure parent dir exists (uploads/{product.ID})
-			_ = os.MkdirAll(filepath.Join("uploads", p.ProductID), 0o755)
-			iconPath := filepath.ToSlash(filepath.Join("uploads", p.ProductID, "icon.png"))
-			if writeErr := os.WriteFile(iconPath, data, 0o644); writeErr == nil {
-				_ = db.Model(&store.Product{}).Where("id = ?", p.ProductID).Update("icon_path", iconPath).Error
-				if p.LegacyAppID != "" {
-					_ = db.Model(&store.App{}).Where("id = ?", p.LegacyAppID).Update("icon_path", iconPath).Error
-				}
-			}
+		if data, err := base64.StdEncoding.DecodeString(iconB64); err == nil {
+			iconData = data
 		}
+	} else if ext == ".dmg" || ext == ".exe" {
+		iconData = desktopPackageIcon(c.Request.Context(), destPath, ext)
 	}
 
 	// If S3 mode, upload file to S3/R2
@@ -252,9 +245,33 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 		release.StoragePath = "s3://" + s3Key
 	}
 
-	if err := db.Create(&release).Error; err != nil {
+	release.CreatedAt = time.Now()
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&release).Error; err != nil {
+			return err
+		}
+		if profile != nil {
+			if err := tx.Create(profile).Error; err != nil {
+				return err
+			}
+		}
+		if p.BackfillIdentifier {
+			return tx.Model(&store.Variant{}).Where("id = ? AND identifier = ''", p.VariantID).Update("identifier", p.Identifier).Error
+		}
+		return nil
+	}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": gin.H{"code": "DB", "message": err.Error()}})
 		return
+	}
+	published = true
+	if len(iconData) > 0 {
+		iconPath := filepath.ToSlash(filepath.Join("uploads", p.ProductID, "icon.png"))
+		if err := os.WriteFile(iconPath, iconData, 0o644); err == nil {
+			_ = db.Model(&store.Product{}).Where("id = ?", p.ProductID).Update("icon_path", iconPath).Error
+			if p.LegacyAppID != "" {
+				_ = db.Model(&store.App{}).Where("id = ?", p.LegacyAppID).Update("icon_path", iconPath).Error
+			}
+		}
 	}
 	_ = db.Create(&store.Event{Type: "upload", AppID: p.LegacyAppID, VariantID: p.VariantID, ReleaseID: release.ID, IP: c.ClientIP(), UA: c.Request.UserAgent()}).Error
 
@@ -335,7 +352,18 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 		"ios_manifest": manifestURL,
 		"ios_install":  "itms-services://?action=download-manifest&url=" + url.QueryEscape(manifestURL),
 	}
-	c.JSON(http.StatusCreated, gin.H{"ok": true, "data": gin.H{"app": gin.H{"id": p.LegacyAppID, "name": p.ProductName, "platform": p.Platform, "bundle_id": p.Identifier, "product_id": p.ProductID, "variant_id": p.VariantID}, "release": gin.H{"id": release.ID, "version": release.Version, "build": release.Build, "created_at": release.CreatedAt}, "urls": urls}})
+	c.JSON(http.StatusCreated, gin.H{"ok": true, "data": gin.H{"app": gin.H{"id": p.LegacyAppID, "name": p.ProductName, "platform": p.Platform, "bundle_id": p.Identifier, "product_id": p.ProductID, "variant_id": p.VariantID}, "release": gin.H{"id": release.ID, "version": release.Version, "build": release.Build, "created_at": release.CreatedAt, "notarized": release.Notarized}, "urls": urls}})
+}
+
+func hashReleaseFile(filename string) (string, int64, error) {
+	f, err := os.Open(filename)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	size, err := io.Copy(h, f)
+	return hex.EncodeToString(h.Sum(nil)), size, err
 }
 
 // copyFile copies src to dst.
@@ -473,43 +501,37 @@ func coalesceFirstNonEmpty(values ...string) string {
 	return ""
 }
 
-// saveProvisioningProfile extracts and saves provisioning profile from an IPA file
-func saveProvisioningProfile(db *gorm.DB, releaseID, ipaPath string) {
+func readProvisioningProfile(releaseID, ipaPath string) *store.ProvisioningProfile {
 	// Open IPA file (it's a zip archive)
 	zr, err := zip.OpenReader(ipaPath)
 	if err != nil {
-		return
+		return nil
 	}
 	defer zr.Close()
 
 	// Find Payload/*.app directory and embedded.mobileprovision
 	var provisionData []byte
 	for _, f := range zr.File {
-		if strings.HasPrefix(f.Name, "Payload/") && strings.HasSuffix(f.Name, ".app/embedded.mobileprovision") {
-			rc, err := f.Open()
-			if err != nil {
-				continue
-			}
-			provisionData, _ = io.ReadAll(rc)
-			rc.Close()
+		if strings.HasPrefix(f.Name, "Payload/") && strings.Count(f.Name, "/") == 2 && strings.HasSuffix(f.Name, ".app/embedded.mobileprovision") {
+			provisionData = readIPAMember(f)
 			break
 		}
 	}
 
 	if provisionData == nil {
-		return
+		return nil
 	}
 
 	// Extract plist from CMS signed data
 	plistData := extractProvisionPlist(provisionData)
 	if plistData == nil {
-		return
+		return nil
 	}
 
 	// Parse plist
 	var m map[string]interface{}
 	if _, err := plist.Unmarshal(plistData, &m); err != nil {
-		return
+		return nil
 	}
 
 	// Build ProvisioningProfile record
@@ -608,8 +630,7 @@ func saveProvisioningProfile(db *gorm.DB, releaseID, ipaPath string) {
 		}
 	}
 
-	// Save to database
-	_ = db.Create(&profile).Error
+	return &profile
 }
 
 // extractProvisionPlist extracts plist XML from CMS-signed mobileprovision
@@ -636,17 +657,17 @@ func determineProvisionProfileType(m map[string]interface{}) string {
 		return "enterprise"
 	}
 
-	if ent, ok := m["Entitlements"].(map[string]interface{}); ok {
-		if getTaskAllow, ok := ent["get-task-allow"].(bool); ok && getTaskAllow {
-			return "development"
-		}
-		if _, ok := ent["beta-reports-active"]; ok {
-			return "app-store"
-		}
+	ent, _ := m["Entitlements"].(map[string]interface{})
+	if getTaskAllow, ok := ent["get-task-allow"].(bool); ok && getTaskAllow {
+		return "development"
 	}
 
 	if devices, ok := m["ProvisionedDevices"].([]interface{}); ok && len(devices) > 0 {
 		return "ad-hoc"
+	}
+
+	if beta, _ := ent["beta-reports-active"].(bool); beta {
+		return "app-store"
 	}
 
 	return "distribution"
