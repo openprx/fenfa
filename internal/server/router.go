@@ -129,6 +129,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	admin.PUT("/api/variants/:variantID", handlers.AdminUpdateVariant(db))
 	admin.DELETE("/api/products/:productID", handlers.AdminDeleteProduct(db))
 	admin.DELETE("/api/variants/:variantID", handlers.AdminDeleteVariant(db))
+	admin.PUT("/api/releases/:releaseID", handlers.AdminUpdateRelease(db))
 	admin.DELETE("/api/releases/:releaseID", handlers.AdminDeleteRelease(db))
 	admin.PUT("/api/apps/:appID/publish", handlers.PublishApp(db))
 	admin.PUT("/api/apps/:appID/unpublish", handlers.UnpublishApp(db))

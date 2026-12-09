@@ -1,4 +1,4 @@
-import type { AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, SystemSettings, VariantOption } from '../types'
+import type { AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ReleaseUpdateInput, SystemSettings, VariantOption } from '../types'
 
 const TOKEN_KEY = 'fenfa_admin_token'
 export const AUTH_ERROR_EVENT = 'fenfa:auth-error'
@@ -63,6 +63,7 @@ export const deleteProduct = (id: string) => jsonReq<void>(`/admin/api/products/
 export const createVariant = (pid: string, input: Partial<AdminVariant> & { platform: string }) => jsonReq<{ variant: AdminVariant }>(`/admin/api/products/${enc(pid)}/variants`, 'POST', input)
 export const updateVariant = (id: string, input: Partial<AdminVariant>) => jsonReq<{ variant: AdminVariant }>(`/admin/api/variants/${enc(id)}`, 'PUT', input)
 export const deleteVariant = (id: string) => jsonReq<void>(`/admin/api/variants/${enc(id)}`, 'DELETE')
+export const updateRelease = (id: string, input: ReleaseUpdateInput) => jsonReq<{ release: AdminRelease }>(`/admin/api/releases/${enc(id)}`, 'PUT', input)
 export const deleteRelease = (id: string) => jsonReq<void>(`/admin/api/releases/${enc(id)}`, 'DELETE')
 
 export interface ParseResult { app_name?: string; bundle_id?: string; package_name?: string; version?: string; version_name?: string; build?: string | number; version_code?: number; min_os?: string; platform?: string }

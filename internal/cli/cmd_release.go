@@ -69,10 +69,64 @@ func (a *App) runRelease(ctx context.Context, args []string) error {
 	}
 	list := func(r []string) error { return a.runReleaseList(ctx, r) }
 	pub := func(r []string) error { return a.runReleasePublish(ctx, r) }
-	return a.dispatch(args, "release", "fenfa release <list|parse|upload|publish|delete> [flags]", map[string]func([]string) error{
+	return a.dispatch(args, "release", "fenfa release <list|parse|upload|publish|update|delete> [flags]", map[string]func([]string) error{
 		"list": list, "ls": list, "parse": func(r []string) error { return a.runReleaseParse(ctx, r) },
 		"upload": func(r []string) error { return a.runReleaseUpload(ctx, r) }, "publish": pub, "deploy": pub, "delete": del, "rm": del,
+		"update": func(r []string) error { return a.runReleaseUpdate(ctx, r) },
 	})
+}
+
+func (a *App) runReleaseUpdate(ctx context.Context, args []string) error {
+	const usage = "fenfa release update <release-id> [--changelog <text> | --changelog-file <path>] [--channel <name>] [--min-os <version>]"
+	if a.Global.Help {
+		fmt.Fprintln(a.Stdout, "Usage: "+usage+"\nOmitted fields are unchanged; an empty value (e.g. --channel \"\") clears the field.")
+		return nil
+	}
+	fs := flag.NewFlagSet("release update", flag.ContinueOnError)
+	var changelog, changelogFile, channel, minOS optionalStringFlag
+	fs.Var(&changelog, "changelog", "")
+	fs.Var(&changelogFile, "changelog-file", "")
+	fs.Var(&channel, "channel", "")
+	fs.Var(&minOS, "min-os", "")
+	pos, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return &UsageError{Code: "INVALID_ARGS", Message: "usage: " + usage}
+	}
+	if changelog.set && changelogFile.set {
+		return &UsageError{Code: "INVALID_ARGS", Message: "use either --changelog or --changelog-file, not both"}
+	}
+	if !changelog.set && !changelogFile.set && !channel.set && !minOS.set {
+		return &UsageError{Code: "NO_UPDATES", Message: "specify at least one of --changelog, --changelog-file, --channel, --min-os"}
+	}
+	var in client.ReleaseUpdateInput
+	if changelog.set {
+		in.Changelog = &changelog.value
+	}
+	if changelogFile.set {
+		notes, err := loadChangelog("", changelogFile.value)
+		if err != nil {
+			return err
+		}
+		in.Changelog = &notes
+	}
+	if channel.set {
+		in.Channel = &channel.value
+	}
+	if minOS.set {
+		in.MinOS = &minOS.value
+	}
+	c, _, err := a.newClient(true)
+	if err != nil {
+		return err
+	}
+	rel, err := c.UpdateRelease(ctx, pos[0], in)
+	if err != nil {
+		return err
+	}
+	return a.emit(map[string]any{"release": rel}, "Updated release %s (%s build %d)\n", rel.ID, valueOrDash(rel.Version), rel.Build)
 }
 
 func (a *App) runReleaseList(ctx context.Context, args []string) error {

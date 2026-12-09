@@ -397,3 +397,81 @@ func TestCLIEndToEndAgentWorkflow(t *testing.T) {
 		t.Fatalf("expected exit %d for invalid token, got %d", client.ExitAuth, code)
 	}
 }
+
+func TestReleaseUpdateCLI(t *testing.T) {
+	backend, workDir := startTestFenfaServer(t)
+	t.Setenv("FENFA_SERVER", backend.URL)
+	t.Setenv("FENFA_UPLOAD_URL", backend.URL)
+	t.Setenv("FENFA_TOKEN", "test-admin-token")
+	t.Setenv("FENFA_CONFIG", filepath.Join(workDir, "cli-config.json"))
+	artifact := filepath.Join(workDir, "Orbit-1.0.0-arm64.dmg")
+	if err := os.WriteFile(artifact, []byte("installer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, env, _, stderr := runCLI(t, "", "release", "upload", artifact, "--product", "orbit", "--create-missing",
+		"--channel", "beta", "--min-os", "13", "--changelog", "first", "--json")
+	if code != client.ExitOK {
+		t.Fatalf("upload: %d %s", code, stderr)
+	}
+	releaseID, _ := env["data"].(map[string]any)["release"].(map[string]any)["id"].(string)
+	if releaseID == "" {
+		t.Fatalf("no release id in upload output: %v", env)
+	}
+
+	notes := filepath.Join(workDir, "notes.md")
+	if err := os.WriteFile(notes, []byte("from file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"no fields":          {"release", "update", releaseID},
+		"both changelog":     {"release", "update", releaseID, "--changelog", "a", "--changelog-file", notes},
+		"no id":              {"release", "update", "--channel", "x"},
+		"missing notes file": {"release", "update", releaseID, "--changelog-file", filepath.Join(workDir, "nope.md")},
+	} {
+		if code, _, _, _ := runCLI(t, "", args...); code != client.ExitUsage {
+			t.Errorf("%s: exit %d, want %d", name, code, client.ExitUsage)
+		}
+	}
+
+	release := func(args ...string) map[string]any {
+		t.Helper()
+		code, env, _, stderr := runCLI(t, "", append([]string{"release", "update", releaseID, "--json"}, args...)...)
+		if code != client.ExitOK {
+			t.Fatalf("update %v: %d %s", args, code, stderr)
+		}
+		return env["data"].(map[string]any)["release"].(map[string]any)
+	}
+	if rel := release("--changelog-file", notes); rel["changelog"] != "from file" || rel["channel"] != "beta" || rel["min_os"] != "13" {
+		t.Errorf("after changelog-file update: %v", rel)
+	}
+	if rel := release("--channel", ""); rel["channel"] != nil || rel["min_os"] != "13" || rel["changelog"] != "from file" {
+		t.Errorf("after clearing channel: %v", rel)
+	}
+
+	if code, _, _, _ := runCLI(t, "", "release", "update", "rel_missing", "--channel", "x"); code != client.ExitNotFound {
+		t.Errorf("missing release: exit %d, want %d", code, client.ExitNotFound)
+	}
+	t.Setenv("FENFA_TOKEN", "test-upload-token")
+	if code, _, _, _ := runCLI(t, "", "release", "update", releaseID, "--channel", "x"); code != client.ExitAuth {
+		t.Errorf("upload token: exit %d, want %d", code, client.ExitAuth)
+	}
+
+	code, env, _, _ = runCLI(t, "", "schema")
+	if code != client.ExitOK {
+		t.Fatal("schema failed")
+	}
+	found := false
+	for _, c := range env["data"].(map[string]any)["commands"].([]any) {
+		if m := c.(map[string]any); m["path"] == "release update <release-id>" {
+			found = true
+			for _, f := range []string{"--changelog", "--changelog-file", "--channel", "--min-os"} {
+				if !strings.Contains(fmt.Sprint(m["flags"]), f) {
+					t.Errorf("schema missing flag %s", f)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("schema missing release update")
+	}
+}

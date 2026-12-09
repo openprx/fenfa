@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -571,5 +572,73 @@ func AdminDeleteRelease(db *gorm.DB) gin.HandlerFunc {
 		}
 		deleteReleaseFiles(db, []store.Release{r})
 		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+type adminReleaseUpdateInput struct {
+	Changelog *string `json:"changelog"`
+	Channel   *string `json:"channel"`
+	MinOS     *string `json:"min_os"`
+}
+
+// validReleaseLabel reports whether v is at most 64 runes with no ASCII control characters.
+func validReleaseLabel(v string) bool {
+	if utf8.RuneCountInString(v) > 64 {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// AdminUpdateRelease partially updates release metadata: omitted fields are kept, "" clears a field.
+func AdminUpdateRelease(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var input adminReleaseUpdateInput
+		if err := c.ShouldBindJSON(&input); err != nil {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "invalid release payload")
+			return
+		}
+		updates := map[string]any{}
+		if input.Changelog != nil {
+			updates["changelog"] = *input.Changelog
+		}
+		for col, v := range map[string]*string{"channel": input.Channel, "min_os": input.MinOS} {
+			if v == nil {
+				continue
+			}
+			if !validReleaseLabel(*v) {
+				errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "channel and min_os must be at most 64 characters without control characters")
+				return
+			}
+			updates[col] = *v
+		}
+		if len(updates) == 0 {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "specify at least one of changelog, channel, min_os")
+			return
+		}
+		var r store.Release
+		if err := db.Where("id = ?", c.Param("releaseID")).First(&r).Error; err != nil {
+			if isMissingRecord(err) {
+				errJSON(c, http.StatusNotFound, "NOT_FOUND", "release not found")
+			} else {
+				errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			}
+			return
+		}
+		if err := db.Model(&r).Updates(updates).Error; err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			return
+		}
+		if err := db.Where("id = ?", r.ID).First(&r).Error; err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			return
+		}
+		item := adminReleaseItem(r)
+		item["variant_id"] = r.VariantID
+		okJSON(c, http.StatusOK, gin.H{"release": item})
 	}
 }

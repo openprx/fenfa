@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -328,5 +329,82 @@ func TestWhoAmIHandler(t *testing.T) {
 				t.Fatalf("expected scope %q, got %v", tc.wantScope, data["scope"])
 			}
 		})
+	}
+}
+
+func TestAdminUpdateRelease(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := openAdminProductsTestDB(t)
+	seedAdminProduct(t, db)
+
+	do := func(id, body string) (int, map[string]any) {
+		rr := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rr)
+		c.Request = httptest.NewRequest(http.MethodPut, "/admin/api/releases/"+id, strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Params = gin.Params{{Key: "releaseID", Value: id}}
+		AdminUpdateRelease(db)(c)
+		var env map[string]any
+		_ = json.Unmarshal(rr.Body.Bytes(), &env)
+		return rr.Code, env
+	}
+	errCode := func(env map[string]any) string {
+		e, _ := env["error"].(map[string]any)
+		code, _ := e["code"].(string)
+		return code
+	}
+	stored := func() store.Release {
+		var r store.Release
+		if err := db.First(&r, "id = ?", "rel_admin_ios").Error; err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	code, env := do("rel_admin_ios", `{"changelog":"notes","channel":"beta","min_os":"15.0"}`)
+	if code != http.StatusOK {
+		t.Fatalf("update: %d %v", code, env)
+	}
+	rel := env["data"].(map[string]any)["release"].(map[string]any)
+	if rel["changelog"] != "notes" || rel["channel"] != "beta" || rel["min_os"] != "15.0" ||
+		rel["id"] != "rel_admin_ios" || rel["variant_id"] != "var_admin_ios" || rel["version"] != "1.0.0" {
+		t.Errorf("unexpected release payload: %v", rel)
+	}
+
+	// Omitted fields are kept; an explicit "" clears only that field.
+	if code, env := do("rel_admin_ios", `{"channel":""}`); code != http.StatusOK {
+		t.Fatalf("clear channel: %d %v", code, env)
+	}
+	if r := stored(); r.Channel != "" || r.Changelog != "notes" || r.MinOS != "15.0" {
+		t.Errorf("stored after clearing channel: %+v", r)
+	}
+
+	for name, body := range map[string]string{
+		"invalid json": `{`,
+		"empty update": `{}`,
+		"long channel": `{"channel":"` + strings.Repeat("a", 65) + `"}`,
+		"long min_os":  `{"min_os":"` + strings.Repeat("a", 65) + `"}`,
+		"control char": `{"channel":"a\u0001b"}`,
+		"del char":     `{"min_os":"a\u007fb"}`,
+		"newline":      `{"channel":"a\nb"}`,
+	} {
+		if code, env := do("rel_admin_ios", body); code != http.StatusBadRequest || errCode(env) != "BAD_REQUEST" {
+			t.Errorf("%s: got %d %v, want 400 BAD_REQUEST", name, code, env)
+		}
+	}
+	if code, env := do("rel_admin_ios", `{"channel":"`+strings.Repeat("é", 64)+`"}`); code != http.StatusOK {
+		t.Errorf("64 multi-byte runes should be accepted: %d %v", code, env)
+	}
+
+	if code, env := do("rel_missing", `{"channel":"x"}`); code != http.StatusNotFound || errCode(env) != "NOT_FOUND" {
+		t.Errorf("missing release: got %d %v, want 404 NOT_FOUND", code, env)
+	}
+
+	// A failing lookup that is not "record not found" is a server error, not a 404.
+	if err := db.Migrator().DropTable(&store.Release{}); err != nil {
+		t.Fatal(err)
+	}
+	if code, env := do("rel_admin_ios", `{"channel":"x"}`); code != http.StatusInternalServerError || errCode(env) != "DB" {
+		t.Errorf("broken table: got %d %v, want 500 DB", code, env)
 	}
 }

@@ -64,6 +64,7 @@ type ProvisioningProfile struct {
 
 type Release struct {
 	ID                  string               `json:"id"`
+	VariantID           string               `json:"variant_id,omitempty"`
 	Version             string               `json:"version"`
 	Build               int64                `json:"build"`
 	CreatedAt           time.Time            `json:"created_at"`
@@ -75,6 +76,13 @@ type Release struct {
 	FileExt             string               `json:"file_ext,omitempty"`
 	FileName            string               `json:"file_name,omitempty"`
 	ProvisioningProfile *ProvisioningProfile `json:"provisioning_profile,omitempty"`
+}
+
+// ReleaseUpdateInput is a partial release update: nil fields are unchanged and "" clears a field.
+type ReleaseUpdateInput struct {
+	Changelog *string `json:"changelog,omitempty"`
+	Channel   *string `json:"channel,omitempty"`
+	MinOS     *string `json:"min_os,omitempty"`
 }
 
 type Variant struct {

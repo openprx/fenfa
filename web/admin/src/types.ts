@@ -7,7 +7,10 @@ export interface ProvisioningProfile {
 export interface AdminRelease {
   id: string; version: string; build?: number; created_at: string; download_count?: number; size_bytes?: number
   channel?: string; min_os?: string; changelog?: string; file_ext?: string; file_name?: string; provisioning_profile?: ProvisioningProfile
+  variant_id?: string
 }
+/** Partial release update: omitted fields are unchanged, '' clears a field. */
+export interface ReleaseUpdateInput { changelog?: string; channel?: string; min_os?: string }
 export interface AdminVariant {
   id: string; product_id?: string; platform: Platform; identifier: string; display_name?: string
   arch?: string; installer_type?: string; min_os?: string; published: boolean; sort_order?: number; releases: AdminRelease[]

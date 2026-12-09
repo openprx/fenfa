@@ -182,6 +182,9 @@ type productWrap struct {
 type variantWrap struct {
 	Variant Variant `json:"variant"`
 }
+type releaseWrap struct {
+	Release Release `json:"release"`
+}
 
 func (c *Client) Health(ctx context.Context) (*HealthData, error) {
 	return doReq[HealthData](c, ctx, http.MethodGet, "/healthz", nil, nil)
@@ -238,6 +241,10 @@ func (c *Client) DeleteVariant(ctx context.Context, variantID string) error {
 }
 func (c *Client) GetVariantStats(ctx context.Context, variantID string) (*VariantStatsData, error) {
 	return doReq[VariantStatsData](c, ctx, http.MethodGet, "/admin/api/variants/"+url.PathEscape(variantID)+"/stats", nil, nil)
+}
+func (c *Client) UpdateRelease(ctx context.Context, releaseID string, in ReleaseUpdateInput) (*Release, error) {
+	w, err := doReq[releaseWrap](c, ctx, http.MethodPut, "/admin/api/releases/"+url.PathEscape(releaseID), nil, in)
+	return &w.Release, err
 }
 func (c *Client) DeleteRelease(ctx context.Context, releaseID string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/admin/api/releases/"+url.PathEscape(releaseID), nil, nil, nil)

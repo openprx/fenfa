@@ -83,6 +83,7 @@ func (a *App) runSchema(_ []string) error {
 			{"path": "release parse <file>", "description": "Inspect package metadata", "flags": []string{"--local"}},
 			{"path": "release upload <file>", "description": "Upload single artifact", "flags": []string{"--variant", "--product", "--platform", "--arch", "--installer-type", "--create-missing", "--version", "--build", "--channel", "--min-os", "--changelog", "--changelog-file", "--no-smart", "--dry-run"}},
 			{"path": "release publish [files...]", "description": "Multi-platform batch publish with auto-detection, auto-provisioning, and dry-run", "flags": []string{"--product", "--product-name", "--description", "--version", "--build", "--channel", "--min-os", "--changelog", "--changelog-file", "--artifact", "--dir", "--manifest", "--create-missing", "--public", "--no-smart", "--dry-run"}},
+			{"path": "release update <release-id>", "description": "Update release changelog, channel, or min OS (omitted fields unchanged; empty value clears)", "flags": []string{"--changelog", "--changelog-file", "--channel", "--min-os"}},
 			{"path": "release delete <release-id>", "description": "Delete release", "flags": []string{"--yes", "--force"}},
 			{"path": "device list", "description": "List bound iOS devices", "flags": []string{"--variant", "--q", "--from", "--to", "--unregistered", "--limit", "--offset"}},
 			{"path": "device register [ids...]", "description": "Register iOS devices to Apple Developer Portal", "flags": []string{"--all-unregistered", "--variant"}},
