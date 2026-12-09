@@ -47,6 +47,7 @@ jobs:
       - name: Build frontends and test Go packages
         run: |
           make front admin
+          make lint
           make test
 
       - uses: actions/upload-artifact@v4

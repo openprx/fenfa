@@ -25,7 +25,7 @@ func PostEvent(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var in postEventReq
 		if err := c.ShouldBindJSON(&in); err != nil || in.Type == "" || (in.AppID == "" && in.VariantID == "" && in.ReleaseID == "") {
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "BAD_REQUEST"}})
+			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "BAD_REQUEST", "message": "invalid event payload"}})
 			return
 		}
 		b, _ := json.Marshal(in.Extra)

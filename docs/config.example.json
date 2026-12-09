@@ -12,7 +12,8 @@
     "data_dir": "data",
     "db_path": "data/fenfa.db",
     "dev_proxy_front": "",
-    "dev_proxy_admin": ""
+    "dev_proxy_admin": "",
+    "signing_dir": ""
   },
   "auth": {
     "upload_tokens": [],

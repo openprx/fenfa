@@ -157,7 +157,7 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 		// Standard flow: read from multipart file
 		src, err := file.Open()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "BAD_FILE"}})
+			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": gin.H{"code": "BAD_FILE", "message": "failed to open uploaded file"}})
 			return
 		}
 		defer src.Close()

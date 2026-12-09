@@ -2,13 +2,35 @@ package cli
 
 import (
 	"fmt"
+	"reflect"
+	"strings"
 
 	"github.com/openprx/fenfa/internal/client"
 )
 
+func structJSONFields(t reflect.Type) []map[string]any {
+	fields := make([]map[string]any, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		tag := f.Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		parts := strings.Split(tag, ",")
+		name := parts[0]
+		optional := len(parts) > 1 && parts[1] == "omitempty"
+		fields = append(fields, map[string]any{
+			"name":     name,
+			"type":     f.Type.String(),
+			"required": !optional,
+		})
+	}
+	return fields
+}
+
 func (a *App) runSchema(_ []string) error {
 	if a.Global.Help {
-		fmt.Fprint(a.Stdout, "Usage: fenfa schema\n\nOutputs a machine-readable JSON schema of all CLI commands, flags, and exit codes for Agent discovery.\n")
+		fmt.Fprint(a.Stdout, "Usage: fenfa schema\n\nOutputs a machine-readable JSON schema of all CLI commands, flags, exit codes, artifact detection rules, and release manifest fields for Agent discovery.\n")
 		return nil
 	}
 
@@ -16,6 +38,19 @@ func (a *App) runSchema(_ []string) error {
 		"name":    "fenfa",
 		"version": a.Version,
 		"commit":  a.Commit,
+		"config_precedence": []string{
+			"cli_flags (--server/--url, --token, --upload-server, --profile, --config)",
+			"env (FENFA_SERVER/FENFA_URL, FENFA_TOKEN, FENFA_UPLOAD_URL, FENFA_PROFILE, FENFA_CONFIG)",
+			"profile (~/.config/fenfa/config.json, 0600)",
+		},
+		"global_flags_note":    "Global flags may appear anywhere before '--'.",
+		"artifact_flag_syntax": "--artifact <platform>[:<arch>[:<installer_type>]]=<file_path>",
+		"artifact_detection":   ArtifactDetectionRules(),
+		"manifest_schema": map[string]any{
+			"fields":          structJSONFields(reflect.TypeOf(ReleaseManifest{})),
+			"artifact_fields": structJSONFields(reflect.TypeOf(ManifestArtifact{})),
+			"path_resolution": "Relative artifact file paths resolve relative to the manifest file directory; CLI flags override manifest defaults.",
+		},
 		"global_flags": []map[string]any{
 			{"name": "--json", "short": "-j", "type": "bool", "description": "Emit deterministic JSON envelope {\"ok\": true, \"data\": ...}"},
 			{"name": "--server", "env": "FENFA_SERVER|FENFA_URL", "type": "string", "description": "Fenfa server base URL"},

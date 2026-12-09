@@ -1,4 +1,4 @@
-.PHONY: build server client run dev clean front admin test
+.PHONY: build server client run dev clean front admin test lint
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
@@ -28,7 +28,11 @@ run: server
 dev:
 	go run ./cmd/server
 
+lint:
+	go vet ./...
+
 test:
+	go vet ./...
 	go test ./...
 
 clean:

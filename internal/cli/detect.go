@@ -47,6 +47,31 @@ var SupportedExtensions = []string{
 	".zip",
 }
 
+// ArtifactDetectionRule describes how a supported file extension maps to platform and installer type.
+type ArtifactDetectionRule struct {
+	Extension            string `json:"extension"`
+	DefaultPlatform      string `json:"default_platform,omitempty"`
+	PlatformFromFilename bool   `json:"platform_from_filename,omitempty"`
+	InstallerType        string `json:"installer_type"`
+	DefaultArch          string `json:"default_arch,omitempty"`
+}
+
+// ArtifactDetectionRules returns the typed detection rules derived from SupportedExtensions and DetectArtifact.
+func ArtifactDetectionRules() []ArtifactDetectionRule {
+	rules := make([]ArtifactDetectionRule, 0, len(SupportedExtensions))
+	for _, ext := range SupportedExtensions {
+		sample := DetectArtifact("app" + ext)
+		rules = append(rules, ArtifactDetectionRule{
+			Extension:            ext,
+			DefaultPlatform:      sample.Platform,
+			PlatformFromFilename: ext == ".tar.gz" || ext == ".zip",
+			InstallerType:        sample.InstallerType,
+			DefaultArch:          sample.Arch,
+		})
+	}
+	return rules
+}
+
 // DetectFileExt matches Fenfa server's extension detection rules.
 func DetectFileExt(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
