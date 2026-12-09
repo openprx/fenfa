@@ -1,90 +1,56 @@
 import type { ProductPayload, UdidStatus } from '../types'
 
-interface ApiEnvelope<T> {
-  ok: boolean
-  data?: T
-  error?: { code?: string; message?: string }
-}
+interface ApiEnvelope<T> { ok: boolean; data?: T; error?: { code?: string; message?: string } }
 
-async function readJSON<T>(response: Response): Promise<ApiEnvelope<T>> {
-  try {
-    return (await response.json()) as ApiEnvelope<T>
-  } catch {
-    return { ok: false, error: { code: 'INVALID_RESPONSE', message: '服务响应异常' } }
-  }
-}
-
-function productErrorMessage(message?: string): string {
-  if (!message) return '产品不存在或尚未公开'
-  if (/not published/i.test(message)) return '产品尚未公开'
-  if (/not found/i.test(message)) return '产品不存在或链接已失效'
-  return message
-}
-
-export async function fetchProduct(key: string, signal?: AbortSignal): Promise<ProductPayload> {
-  const response = await fetch(`/api/products/${encodeURIComponent(key)}`, { signal })
-  const payload = await readJSON<ProductPayload>(response)
-  if (!response.ok || !payload.ok || !payload.data) {
-    throw new Error(productErrorMessage(payload.error?.message))
+async function request<T>(url: string, init?: RequestInit, fallback = '服务响应异常', mapErr?: (m?: string) => string): Promise<T> {
+  const res = await fetch(url, init)
+  let payload: ApiEnvelope<T>
+  try { payload = (await res.json()) as ApiEnvelope<T> }
+  catch { payload = { ok: false, error: { code: 'INVALID_RESPONSE', message: fallback } } }
+  if (!res.ok || !payload.ok || !payload.data) {
+    throw new Error(mapErr ? mapErr(payload.error?.message) : payload.error?.message || fallback)
   }
   return payload.data
 }
 
-export async function fetchUdidStatus(variantID: string, releaseID: string, nonce: string): Promise<UdidStatus> {
-  const params = new URLSearchParams({ variant: variantID })
-  if (releaseID) params.set('release', releaseID)
-  if (nonce) params.set('nonce', nonce)
-  const response = await fetch(`/udid/status?${params.toString()}`, { cache: 'no-store' })
-  const payload = await readJSON<UdidStatus>(response)
-  if (!response.ok || !payload.ok || !payload.data) {
-    throw new Error(payload.error?.message || '状态查询失败')
-  }
-  return payload.data
+export const fetchProduct = (key: string, signal?: AbortSignal) =>
+  request<ProductPayload>(`/api/products/${encodeURIComponent(key)}`, { signal }, '产品不存在或尚未公开', (m) =>
+    !m ? '产品不存在或尚未公开' : /not published/i.test(m) ? '产品尚未公开' : /not found/i.test(m) ? '产品不存在或链接已失效' : m,
+  )
+
+export function fetchUdidStatus(variantID: string, releaseID: string, nonce: string): Promise<UdidStatus> {
+  const p = new URLSearchParams({ variant: variantID })
+  if (releaseID) p.set('release', releaseID)
+  if (nonce) p.set('nonce', nonce)
+  return request<UdidStatus>(`/udid/status?${p.toString()}`, { cache: 'no-store' }, '状态查询失败')
 }
 
 export function postEvent(type: string, variantID: string, releaseID: string, extra: Record<string, unknown>) {
   const body = JSON.stringify({ type, variant_id: variantID, release_id: releaseID, extra })
   try {
-    if (navigator.sendBeacon) {
-      navigator.sendBeacon('/events', new Blob([body], { type: 'application/json' }))
-      return
-    }
-  } catch {
-    // fall through to fetch
-  }
-  fetch('/events', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-    keepalive: true,
-  }).catch(() => {})
+    if (navigator.sendBeacon) { navigator.sendBeacon('/events', new Blob([body], { type: 'application/json' })); return }
+  } catch { /* fallback */ }
+  fetch('/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {})
+}
+
+export function triggerDownload(href: string) {
+  const a = document.createElement('a')
+  a.href = href; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove()
 }
 
 export function readNonceCookie(): string {
-  const match = document.cookie.match(/(?:^|;\s*)udid_nonce=([^;]+)/)
-  return match ? decodeURIComponent(match[1]) : ''
+  const m = document.cookie.match(/(?:^|;\s*)udid_nonce=([^;]+)/)
+  return m ? decodeURIComponent(m[1]) : ''
 }
 
 export async function copyText(value: string): Promise<boolean> {
+  try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(value); return true } } catch { /* fallback */ }
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value)
-      return true
-    }
-  } catch {
-    // fall through to the legacy path
-  }
-  try {
-    const textarea = document.createElement('textarea')
-    textarea.value = value
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
+    const el = document.createElement('textarea')
+    el.value = value; el.style.cssText = 'position:fixed;opacity:0'
+    document.body.appendChild(el); el.select()
     const ok = document.execCommand('copy')
-    document.body.removeChild(textarea)
+    document.body.removeChild(el)
     return ok
-  } catch {
-    return false
-  }
+  } catch { return false }
 }

@@ -1,116 +1,39 @@
 import type { Platform, ProvisioningProfile } from '../types'
 
-export const PLATFORM_NAMES: Record<Platform, string> = {
-  ios: 'iOS',
-  android: 'Android',
-  macos: 'macOS',
-  windows: 'Windows',
-  linux: 'Linux',
-}
+const PLATFORMS: Record<Platform, string> = { ios: 'iOS', android: 'Android', macos: 'macOS', windows: 'Windows', linux: 'Linux' }
+const EVENTS: Record<string, string> = { visit: '访问', click: '点击', download: '下载', install: '安装', bind: '登记', upload: '上传' }
+const GLYPHS = ['#3895ff', '#3dd68c', '#ff8a3d', '#c792ff', '#d6d9e0', '#ffb84d']
+const pad = (n: number) => String(n).padStart(2, '0')
+const parseDate = (v?: string) => { if (!v) return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d }
 
-export function platformLabel(platform: string): string {
-  return PLATFORM_NAMES[platform as Platform] || platform
-}
-
-export function joinClasses(...parts: Array<string | false | null | undefined>): string {
-  return parts.filter(Boolean).join(' ')
-}
+export const platformLabel = (p: string) => PLATFORMS[p as Platform] || p
+export const eventTypeLabel = (t: string) => EVENTS[t] || t
+export const joinClasses = (...parts: Array<string | false | null | undefined>) => parts.filter(Boolean).join(' ')
+export const slugify = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+export const firstLine = (v?: string) => v?.split(/\r?\n/).map((s) => s.replace(/^\s*[-*•]\s*/, '').trim()).find(Boolean) || ''
+export const releaseLabel = (v?: string, b?: number) => (!v ? '' : b ? `${v} · Build ${b}` : v)
+export const formatShortDate = (v?: string) => { const d = parseDate(v); return d ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : '' }
+export const formatDateTime = (v?: string) => { const d = parseDate(v); return d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : '' }
+export const isProfileExpired = (p?: ProvisioningProfile) => { if (!p?.expiration_date) return false; const t = new Date(p.expiration_date).getTime(); return Number.isFinite(t) && t < Date.now() }
 
 export function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return ''
   const units = ['B', 'KB', 'MB', 'GB']
-  let value = bytes
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit += 1
-  }
-  const digits = value >= 100 || unit === 0 ? 0 : 1
-  return `${value.toFixed(digits)} ${units[unit]}`
+  let v = bytes, u = 0
+  while (v >= 1024 && u < 3) { v /= 1024; u++ }
+  return `${v.toFixed(v >= 100 || u === 0 ? 0 : 1)} ${units[u]}`
 }
 
-export function formatDate(value?: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
-export function formatShortDate(value?: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
-export function formatDateTime(value?: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${formatDate(value)} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
-
-export function relativeDate(value?: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
+export function relativeDate(v?: string): string {
+  const d = parseDate(v)
+  if (!d) return ''
   const now = new Date()
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  const day = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
-  const diff = startOfToday - day
-  const days = Math.round(diff / 86400000)
-  if (days <= 0) return '今天'
-  if (days === 1) return '昨天'
-  if (days < 7) return `${days} 天前`
-  return formatShortDate(value)
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86400000)
+  return days <= 0 ? '今天' : days === 1 ? '昨天' : days < 7 ? `${days} 天前` : formatShortDate(v)
 }
 
-export function isProfileExpired(profile?: ProvisioningProfile): boolean {
-  if (!profile?.expiration_date) return false
-  const expires = new Date(profile.expiration_date).getTime()
-  return Number.isFinite(expires) && expires < Date.now()
-}
-
-export function firstLine(value?: string): string {
-  if (!value) return ''
-  const line = value
-    .split(/\r?\n/)
-    .map((item) => item.replace(/^\s*[-*•]\s*/, '').trim())
-    .find(Boolean)
-  return line || ''
-}
-
-export function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-}
-
-const GLYPH_COLORS = ['#3895ff', '#3dd68c', '#ff8a3d', '#c792ff', '#d6d9e0', '#ffb84d']
-
-export function glyphColor(value: string): string {
-  let hash = 0
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash * 31 + value.charCodeAt(index)) >>> 0
-  }
-  return GLYPH_COLORS[hash % GLYPH_COLORS.length]
-}
-
-export function eventTypeLabel(type: string): string {
-  const labels: Record<string, string> = {
-    visit: '访问',
-    click: '点击',
-    download: '下载',
-    install: '安装',
-    bind: '登记',
-    upload: '上传',
-  }
-  return labels[type] || type
-}
-
-export function releaseLabel(version?: string, build?: number): string {
-  if (!version) return ''
-  return build ? `${version} · Build ${build}` : version
+export function glyphColor(v: string): string {
+  let h = 0
+  for (let i = 0; i < v.length; i++) h = (h * 31 + v.charCodeAt(i)) >>> 0
+  return GLYPHS[h % GLYPHS.length]
 }
