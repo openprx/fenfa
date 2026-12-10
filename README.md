@@ -46,7 +46,7 @@ Admins can issue one token per person (`ffp_...`) and assign products to it. The
 
 ### Release webhooks
 
-Admins can attach one webhook to each product under "更新通知" on its admin page: a DingTalk custom bot (markdown message, optional "加签" secret; with keyword security use the keyword `新版本`) or a generic JSON endpoint. Uploads are batched: once a product has had no new release for 2 minutes, one message lists every new platform with its version, download or install link, and changelog. Releases on unpublished products or variants are skipped. JSON endpoints receive `{"event":"release.published","product":{id,slug,name,url},"releases":[{id,variant_id,platform,arch,version,build,channel,changelog,size_bytes,sha256,created_at,page_url,download_url}]}`; with a secret, `X-Fenfa-Signature: sha256=<hex HMAC-SHA256(secret, body)>`. The URL and secret are never returned by the API.
+Admins can attach one webhook to each product under "更新通知" on its admin page: a DingTalk custom bot (action card with a download button per platform, optional "加签" secret; with keyword security use the keyword `新版本`) or a generic JSON endpoint. Uploads are batched: once a product has had no new release for 2 minutes, one message lists every new platform with its version, download or install link, and changelog. Releases on unpublished products or variants are skipped. JSON endpoints receive `{"event":"release.published","product":{id,slug,name,url},"releases":[{id,variant_id,platform,arch,version,build,channel,changelog,size_bytes,sha256,created_at,page_url,download_url}]}`; with a secret, `X-Fenfa-Signature: sha256=<hex HMAC-SHA256(secret, body)>`. The URL and secret are never returned by the API.
 
 ## Configuration & Architecture
 
