@@ -27,10 +27,10 @@ func TestPrepareSignedReleasePolicyValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Empty signing root is a no-op.
+	// Without a policy, a macOS package only has to be notarized (TestMain's rcodesign finds a ticket).
 	_, notarized, err := prepareSignedRelease(ctx, db, signingTestConfig(""), "var_12345678", "macos", pkgPath, store.SystemSettings{})
-	if err != nil || notarized {
-		t.Fatalf("empty root: got notarized=%v err=%v, want false, nil", notarized, err)
+	if err != nil || !notarized {
+		t.Fatalf("empty root: got notarized=%v err=%v, want true, nil", notarized, err)
 	}
 
 	// Missing signing root directory fails.
@@ -38,14 +38,14 @@ func TestPrepareSignedReleasePolicyValidation(t *testing.T) {
 		t.Fatal("expected error for unavailable signing directory")
 	}
 
-	// Missing variant policy.json is a no-op.
+	// Missing variant policy.json also only checks notarization.
 	signingDir := filepath.Join(tmp, "signing")
 	if err := os.MkdirAll(signingDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_, notarized, err = prepareSignedRelease(ctx, db, signingTestConfig(signingDir), "var_12345678", "macos", pkgPath, store.SystemSettings{})
-	if err != nil || notarized {
-		t.Fatalf("missing policy.json: got notarized=%v err=%v, want false, nil", notarized, err)
+	if err != nil || !notarized {
+		t.Fatalf("missing policy.json: got notarized=%v err=%v, want true, nil", notarized, err)
 	}
 
 	// Invalid policy JSON or platform mismatch fails.

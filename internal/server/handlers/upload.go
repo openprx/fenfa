@@ -242,6 +242,10 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 
 	settings, _ := getCachedSettings(db)
 	signed, notarized, err := prepareSignedRelease(c.Request.Context(), db, cfg, p.VariantID, p.Platform, destPath, settings)
+	if errors.Is(err, errNotNotarized) {
+		errJSON(c, http.StatusUnprocessableEntity, "NOT_NOTARIZED", err.Error())
+		return
+	}
 	if err != nil {
 		errJSON(c, http.StatusUnprocessableEntity, "SIGNING_FAILED", err.Error())
 		return

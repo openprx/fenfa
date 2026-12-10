@@ -39,6 +39,7 @@ export function translateApiMessage(message?: string, code?: string): string {
   const raw = message || ''
   if (code === 'PARSE_ERROR' || /parse error/i.test(raw)) return '安装包解析失败，请确认文件完整'
   if (code === 'SIGNING_FAILED') return `签名或公证失败，版本未发布。${raw}`
+  if (code === 'NOT_NOTARIZED') return '只接受已公证的 macOS 安装包，版本未发布。请用 Developer ID 给 dmg / pkg / App 本身签名，提交公证并装订（xcrun notarytool submit --wait，再 xcrun stapler staple）后重新上传，或在后台为这个平台开启自动签名公证。如果确认已公证，可能是暂时连不上 Apple，请重试。'
   if (code === 'WEBHOOK_FAILED') return `测试消息发送失败：${raw}`
   if (code === 'SECRET_KEY_MISSING') return '服务器没有设置 FENFA_SECRET_KEY，无法保存签名材料'
   if (code === 'IDENTITY_EXISTS') return '已经有 iOS 分发证书，请先删除再添加'

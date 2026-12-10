@@ -137,7 +137,8 @@ func writeFakeZip(t *testing.T, path string, content string) {
 	}
 	defer f.Close()
 	zw := zip.NewWriter(f)
-	w, err := zw.Create("README.txt")
+	// A macOS zip must hold an .app, the part that carries a notarization ticket.
+	w, err := zw.Create("Orbit.app/Contents/README.txt")
 	if err != nil {
 		t.Fatalf("zip entry: %v", err)
 	}

@@ -87,11 +87,18 @@ func findSigningSource(db *gorm.DB, root, variantID, platform string) (*signingS
 }
 
 // prepareSignedRelease signs filename in place when the variant has a signing
-// policy. It reports whether a policy applied and whether the file is notarized.
+// policy; without one, a macOS package must already be notarized. It reports
+// whether the file was processed (and may have changed) and whether it is notarized.
 func prepareSignedRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, variantID, platform, filename string, settings store.SystemSettings) (bool, bool, error) {
 	src, err := findSigningSource(db, cfg.Server.SigningDir, variantID, platform)
-	if err != nil || src == nil {
+	if err != nil {
 		return false, false, err
+	}
+	if src == nil {
+		if platform == "macos" {
+			return true, true, requireNotarizedMac(ctx, filename)
+		}
+		return false, false, nil
 	}
 	policy, dir := src.policy, src.dir
 	input, err := filepath.Abs(filename)
@@ -470,6 +477,48 @@ func notarizeMacRelease(ctx context.Context, work, dir, input, output string, se
 		}
 	}
 	return true, nil
+}
+
+// errNotNotarized rejects a macOS package Apple has no notarization ticket for.
+var errNotNotarized = errors.New("only notarized macOS packages are accepted: sign the dmg, pkg, or app itself with Developer ID, notarize and staple it (xcrun notarytool submit --wait, then xcrun stapler staple), or turn on automatic signing and notarization for this platform; if it is notarized, Apple may have been unreachable, so try again")
+
+// requireNotarizedMac accepts a dmg, pkg, or zipped .app only if Apple holds a
+// notarization ticket for it, which rcodesign staple looks up. A dmg or pkg is
+// replaced by its stapled copy, so it also opens offline; a zip is kept as
+// uploaded, since only the app inside can carry the ticket.
+func requireNotarizedMac(ctx context.Context, filename string) error {
+	input, err := filepath.Abs(filename)
+	if err != nil {
+		return errors.New("installation package path is invalid")
+	}
+	work, err := os.MkdirTemp(filepath.Dir(input), ".notary-check-")
+	if err != nil {
+		return errors.New("could not create a private working directory")
+	}
+	defer os.RemoveAll(work)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	target, isZip := filepath.Join(work, filepath.Base(input)), detectFileExt(input) == ".zip"
+	if isZip {
+		if target, err = extractMacApp(input, filepath.Join(work, "app")); err != nil {
+			return err
+		}
+	} else if err := copyFile(input, target); err != nil {
+		return errors.New("could not stage the macOS package")
+	}
+	if err := runSigningTool(ctx, work, "rcodesign", "staple", "-C", "/dev/null", target); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return errors.New("rcodesign is not installed, so notarization cannot be checked")
+		}
+		if ctx.Err() != nil {
+			return errors.New("checking notarization with Apple timed out; try again")
+		}
+		return errNotNotarized
+	}
+	if !isZip && os.Rename(target, input) != nil {
+		return errors.New("could not save the stapled macOS package")
+	}
+	return nil
 }
 
 // maxMacAppBytes caps the unpacked size of a zipped macOS app.
