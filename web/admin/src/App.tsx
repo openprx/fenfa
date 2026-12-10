@@ -68,7 +68,7 @@ export function App() {
         </header>
         <main className="admin-main">
           {route.name === 'product' ? (
-            <WorkbenchPage productID={route.id} isAdmin={isAdmin} onChanged={() => void reload().catch(() => undefined)} />
+            <WorkbenchPage productID={route.id} onChanged={() => void reload().catch(() => undefined)} />
           ) : tokensActive ? (
             <TokensPage products={products} />
           ) : devicesActive ? (

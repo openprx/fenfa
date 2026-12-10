@@ -18,7 +18,7 @@ const PLATFORM_DEFAULTS: Record<Platform, { arch: string; installer: string; min
 const variantLabel = (v: AdminVariant) => [v.arch, v.installer_type ? `.${v.installer_type}` : '', v.min_os ? `${platformLabel(v.platform)} ${v.min_os}+` : ''].filter(Boolean).join(' · ')
 const variantOptLabel = (v: AdminVariant) => `${v.arch ? `${v.arch} · ` : ''}${v.installer_type ? `.${v.installer_type}` : platformLabel(v.platform)}`
 
-export function WorkbenchPage({ productID, isAdmin, onChanged }: { productID: string; isAdmin: boolean; onChanged: () => void }) {
+export function WorkbenchPage({ productID, onChanged }: { productID: string; onChanged: () => void }) {
   const { notify, confirm } = useFeedback()
   const [detail, setDetail] = useState<ProductDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -83,7 +83,7 @@ export function WorkbenchPage({ productID, isAdmin, onChanged }: { productID: st
       <div className="wb-manage">
         <button type="button" className="text-btn" onClick={() => setModal({ kind: 'product' })}>编辑产品</button><span className="dot-sep" aria-hidden="true" />
         <button type="button" className="text-btn" disabled={savingState} onClick={async () => { setSavingState(true); await runAction(() => updateProduct(product.id, { published: !product.published }).then(() => {}), product.published ? '产品已下架' : '产品已公开'); setSavingState(false) }}>{product.published ? '下架产品' : '公开产品'}</button><span className="dot-sep" aria-hidden="true" />
-        {isAdmin ? <><button type="button" className="text-btn" onClick={() => setModal({ kind: 'webhook' })}>更新通知</button><span className="dot-sep" aria-hidden="true" /></> : null}
+        <button type="button" className="text-btn" onClick={() => setModal({ kind: 'webhook' })}>更新通知</button><span className="dot-sep" aria-hidden="true" />
         <button type="button" className="text-btn text-btn--danger" onClick={() => confirmRemove('删除产品', `将永久删除「${product.name}」及其全部平台、版本与安装包文件，此操作不可撤销。`, '删除产品', () => deleteProduct(product.id).then(() => {}), '产品已删除', () => { onChanged(); navigate('/products') })}>删除产品</button>
       </div>
       {groups.length === 0 ? (
