@@ -92,20 +92,29 @@ func (c *Client) RevokeCertificate(id string) error {
 	return c.doRequest(http.MethodDelete, "/certificates/"+url.PathEscape(id), nil, nil)
 }
 
-// AdHocDeviceIDs returns enabled devices an iOS Ad Hoc profile accepts.
-func (c *Client) AdHocDeviceIDs() ([]string, error) {
+// AdHocDevices returns the enabled devices an iOS Ad Hoc profile accepts.
+func (c *Client) AdHocDevices() ([]Device, error) {
 	devices, err := getAll[Device](c, "/devices?limit=200&filter[status]=ENABLED")
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	var out []Device
 	for _, d := range devices {
 		switch d.Attributes.DeviceClass {
 		case "IPHONE", "IPAD", "IPOD", "APPLE_WATCH", "APPLE_VISION_PRO":
-			ids = append(ids, d.ID)
+			out = append(out, d)
 		}
 	}
-	return ids, nil
+	return out, nil
+}
+
+// BundleIDProfiles lists the profiles of a bundle ID resource.
+func (c *Client) BundleIDProfiles(bundleResourceID string) ([]Resource[ProfileAttributes], error) {
+	return getAll[Resource[ProfileAttributes]](c, "/bundleIds/"+url.PathEscape(bundleResourceID)+"/profiles?limit=200")
+}
+
+func (c *Client) DeleteProfile(id string) error {
+	return c.doRequest(http.MethodDelete, "/profiles/"+url.PathEscape(id), nil, nil)
 }
 
 // CreateAdHocProfile creates an iOS Ad Hoc profile and returns it with its

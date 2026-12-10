@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openprx/fenfa/internal/apple"
 	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/store"
 )
@@ -118,5 +119,23 @@ func TestSigningSecretsSealAndStage(t *testing.T) {
 	}
 	if validSigningSecretName("var_a", "profiles/../x.mobileprovision") || validSigningSecretName(teamSigningScope, "android.keystore") {
 		t.Fatal("secret names outside the allowlist must be rejected")
+	}
+}
+
+// A stored Ad Hoc profile is reused only while it lists every enabled Apple
+// device; otherwise devices registered after it was made could never install.
+func TestProfileListsDevicesRequiresEveryEnabledDevice(t *testing.T) {
+	profile := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>` +
+		`<key>ProvisionedDevices</key><array><string>00008110-000A1B2C3D4E5F6A</string></array></dict></plist>`)
+	device := func(udid string) apple.Device {
+		var d apple.Device
+		d.Attributes.UDID = udid
+		return d
+	}
+	if !profileListsDevices(profile, []apple.Device{device("00008110-000a1b2c3d4e5f6a")}) {
+		t.Fatal("a profile listing the only enabled device must be reused, whatever the UDID case")
+	}
+	if profileListsDevices(profile, []apple.Device{device("00008110-000A1B2C3D4E5F6A"), device("00008120-00112233445566AA")}) {
+		t.Fatal("a profile missing a newly registered device must be replaced")
 	}
 }

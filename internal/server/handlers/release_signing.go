@@ -118,7 +118,7 @@ func prepareSignedRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, 
 	case "android":
 		replace, err = signAndroidRelease(ctx, work, dir, input, output, policy)
 	case "ios":
-		var fetch func(string, *x509.Certificate) ([]byte, error)
+		var fetch func(string, *x509.Certificate, []byte) ([]byte, error)
 		if src.fromDB {
 			fetch = adHocProfileFetcher(db, cfg.Server.SecretKey, settings, variantID)
 		}
@@ -229,8 +229,9 @@ func unsignedAPK(filename string) (bool, error) {
 // signIOSRelease re-signs Ad Hoc IPAs for Ad Hoc distribution; other builds
 // are published as uploaded. fetchProfile is set only for database-managed
 // signing, which also accepts unsigned and development IPAs, requires
-// extensions under the bound bundle ID, and replaces missing or invalid profiles.
-func signIOSRelease(ctx context.Context, work, dir, input, output, identifier string, fetchProfile func(string, *x509.Certificate) ([]byte, error)) (bool, error) {
+// extensions under the bound bundle ID, and lets fetchProfile keep or replace
+// each stored profile (nil when missing or invalid).
+func signIOSRelease(ctx context.Context, work, dir, input, output, identifier string, fetchProfile func(string, *x509.Certificate, []byte) ([]byte, error)) (bool, error) {
 	bundles, err := readIPABundles(input, identifier)
 	if err != nil {
 		return false, err
@@ -291,12 +292,18 @@ func signIOSRelease(ctx context.Context, work, dir, input, output, identifier st
 	for _, id := range ids {
 		pPath := filepath.Join(dir, "profiles", id+".mobileprovision")
 		prof, err := os.ReadFile(pPath)
-		if (err != nil || !validAdHocProfile(prof, id, cert)) && fetchProfile != nil {
-			if prof, err = fetchProfile(id, cert); err != nil {
+		if managed {
+			var current []byte
+			if err == nil && validAdHocProfile(prof, id, cert) {
+				current = prof
+			}
+			if prof, err = fetchProfile(id, cert, current); err != nil {
 				return false, fmt.Errorf("could not create an Ad Hoc profile for %s: %w", id, err)
 			}
-			if err = os.WriteFile(pPath, prof, 0o600); err != nil {
-				return false, errors.New("could not stage the Ad Hoc profile")
+			if !bytes.Equal(prof, current) {
+				if err = os.WriteFile(pPath, prof, 0o600); err != nil {
+					return false, errors.New("could not stage the Ad Hoc profile")
+				}
 			}
 		}
 		if err != nil || !validAdHocProfile(prof, id, cert) {

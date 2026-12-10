@@ -53,9 +53,13 @@ func TestSigningEndpointsAgainstFakeAppStoreConnect(t *testing.T) {
 	if err != nil || bundle == nil || bundle.ID != "B1" {
 		t.Fatalf("FindBundleID must pick the exact identifier: %+v, %v", bundle, err)
 	}
-	ids, err := c.AdHocDeviceIDs()
+	devices, err := c.AdHocDevices()
+	var ids []string
+	for _, d := range devices {
+		ids = append(ids, d.ID)
+	}
 	if err != nil || strings.Join(ids, ",") != "D1,D3" {
-		t.Fatalf("AdHocDeviceIDs must follow pages and skip Apple TV: %v, %v", ids, err)
+		t.Fatalf("AdHocDevices must follow pages and skip Apple TV: %v, %v", ids, err)
 	}
 	profile, content, err := c.CreateAdHocProfile("B1", "com.example.app", "C1", ids, time.Unix(0, 0))
 	if err != nil || profile.ID != "P1" || string(content) != "profile" {

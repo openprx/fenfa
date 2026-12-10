@@ -1,7 +1,7 @@
 import type { Platform, ProvisioningProfile } from '../types'
 
 const PLATFORMS: Record<Platform, string> = { ios: 'iOS', android: 'Android', macos: 'macOS', windows: 'Windows', linux: 'Linux' }
-const EVENTS: Record<string, string> = { visit: '访问', click: '点击', download: '下载', install: '安装', bind: '登记', upload: '上传' }
+const EVENTS: Record<string, string> = { visit: '访问', click: '点击', download: '下载', install: '安装', bind: '登记', upload: '上传', resign: '重签', resign_failed: '重签失败' }
 const GLYPHS = ['#3895ff', '#3dd68c', '#ff8a3d', '#c792ff', '#d6d9e0', '#ffb84d']
 const pad = (n: number) => String(n).padStart(2, '0')
 const parseDate = (v?: string) => { if (!v) return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d }

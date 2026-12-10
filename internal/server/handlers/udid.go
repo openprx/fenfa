@@ -264,6 +264,7 @@ func UDIDCallback(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 				errJSON(c, http.StatusBadRequest, "INVALID_NONCE", "challenge mismatch")
 				return
 			}
+			var pending *store.IOSDevice // set when an admin should register the device with Apple
 			err = qdb.Transaction(func(tx *gorm.DB) error {
 				res := tx.Model(&store.UDIDNonce{}).Where("nonce = ? AND used = ?", nonce, false).Update("used", true)
 				if res.Error != nil || res.RowsAffected == 0 {
@@ -301,8 +302,12 @@ func UDIDCallback(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 						q = q.Where("app_id = ?", reg.AppID)
 					}
 					var b store.DeviceAppBinding
-					if err := q.Attrs(store.DeviceAppBinding{ID: "bind_" + randHexN(8), UDID: info.UDID, DeviceID: dev.ID, AppID: reg.AppID, VariantID: reg.VariantID}).FirstOrCreate(&b).Error; err != nil {
-						return err
+					res := q.Attrs(store.DeviceAppBinding{ID: "bind_" + randHexN(8), UDID: info.UDID, DeviceID: dev.ID, AppID: reg.AppID, VariantID: reg.VariantID}).FirstOrCreate(&b)
+					if res.Error != nil {
+						return res.Error
+					}
+					if res.RowsAffected > 0 && reg.VariantID != "" && !dev.AppleRegistered {
+						pending = &dev
 					}
 				}
 				return tx.Model(&reg).Update("device_id", dev.ID).Error
@@ -310,6 +315,9 @@ func UDIDCallback(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			if err != nil {
 				c.String(http.StatusInternalServerError, "could not save device registration")
 				return
+			}
+			if pending != nil {
+				go notifyPendingDevice(db, cfg, reg.VariantID, *pending)
 			}
 		}
 		primary := resolvePublicDomains(c, qdb, cfg).Primary

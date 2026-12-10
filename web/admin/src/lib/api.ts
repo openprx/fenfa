@@ -129,8 +129,8 @@ export const listIOSDevices = (p: { q?: string; variantID?: string; limit?: numb
 export const listIOSVariants = async (): Promise<IOSVariantOption[]> => (await api<{ items: IOSVariantOption[] }>('/admin/api/ios_variants')).items || []
 export const renameIOSDevice = (id: string, device_name: string) => jsonReq<{ device_name: string }>(`/admin/api/ios_devices/${enc(id)}`, 'PATCH', { device_name })
 export const listVariants = async (): Promise<VariantOption[]> => (await api<{ items: VariantOption[] }>('/admin/api/variants')).items || []
-export const registerDeviceToApple = (id: string) => jsonReq<{ message?: string; apple_device_id?: string }>(`/admin/api/devices/${enc(id)}/register-apple`, 'POST')
-export const registerDevicesBatch = (ids: string[]) => jsonReq<{ success_count: number; fail_count: number; results: BatchRegisterResult[] }>('/admin/api/devices/register-apple', 'POST', { device_ids: ids })
+export const registerDeviceToApple = (id: string) => jsonReq<{ message?: string; apple_device_id?: string; resigning?: number }>(`/admin/api/devices/${enc(id)}/register-apple`, 'POST')
+export const registerDevicesBatch = (ids: string[]) => jsonReq<{ success_count: number; fail_count: number; results: BatchRegisterResult[]; resigning?: number }>('/admin/api/devices/register-apple', 'POST', { device_ids: ids })
 
 export interface EventFilters { type?: string; variantID?: string; limit?: number; offset?: number; from?: string; to?: string }
 export const listEvents = (f: EventFilters = {}) => {

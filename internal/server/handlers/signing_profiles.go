@@ -9,7 +9,9 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -17,26 +19,39 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"howett.net/plist"
 
 	"github.com/openprx/fenfa/internal/apple"
 	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/store"
 )
 
-// adHocProfileFetcher returns a function that creates an Ad Hoc profile for a
-// bundle ID with the team's App Store Connect key: it registers the bundle ID
-// if needed, embeds the uploaded distribution certificate and every enabled
-// Ad Hoc device, and stores the profile encrypted for the variant.
-func adHocProfileFetcher(db *gorm.DB, key []byte, settings store.SystemSettings, variantID string) func(string, *x509.Certificate) ([]byte, error) {
+// adHocProfileFetcher returns the function signIOSRelease uses to pick the Ad
+// Hoc profile for a bundle ID. It keeps current (a valid stored profile, or
+// nil) while it lists every enabled Ad Hoc device of the Apple team; otherwise
+// it creates a profile with the team's App Store Connect key, registering the
+// bundle ID if needed, stores it for the variant, and deletes the Ad Hoc
+// profiles Fenfa created before for that bundle ID.
+func adHocProfileFetcher(db *gorm.DB, key []byte, settings store.SystemSettings, variantID string) func(string, *x509.Certificate, []byte) ([]byte, error) {
 	var client *apple.Client
+	var devices []apple.Device
 	var certID string
-	return func(id string, cert *x509.Certificate) ([]byte, error) {
+	return func(id string, cert *x509.Certificate, current []byte) ([]byte, error) {
 		if client == nil {
 			c, err := apple.NewClient(settings.AppleKeyID, settings.AppleIssuerID, settings.ApplePrivateKey, settings.AppleTeamID)
 			if err != nil {
 				return nil, errors.New("App Store Connect API key is not configured in system settings")
 			}
-			certs, err := c.ListDistributionCertificates()
+			if devices, err = c.AdHocDevices(); err != nil {
+				return nil, err
+			}
+			client = c
+		}
+		if current != nil && profileListsDevices(current, devices) {
+			return current, nil
+		}
+		if certID == "" {
+			certs, err := client.ListDistributionCertificates()
 			if err != nil {
 				return nil, err
 			}
@@ -48,8 +63,9 @@ func adHocProfileFetcher(db *gorm.DB, key []byte, settings store.SystemSettings,
 			if certID == "" {
 				return nil, errors.New("the uploaded distribution identity is not an active certificate of this Apple team")
 			}
-			client = c
 		}
+		adHocProfileMu.Lock()
+		defer adHocProfileMu.Unlock()
 		bundle, err := client.FindBundleID(id)
 		if err == nil && bundle == nil {
 			bundle, err = client.CreateBundleID(id, bundleIDName(id))
@@ -57,19 +73,67 @@ func adHocProfileFetcher(db *gorm.DB, key []byte, settings store.SystemSettings,
 		if err != nil {
 			return nil, err
 		}
-		devices, err := client.AdHocDeviceIDs()
-		if err != nil {
-			return nil, err
+		deviceIDs := make([]string, len(devices))
+		for i, d := range devices {
+			deviceIDs[i] = d.ID
 		}
-		_, content, err := client.CreateAdHocProfile(bundle.ID, id, certID, devices, time.Now())
+		profile, content, err := client.CreateAdHocProfile(bundle.ID, id, certID, deviceIDs, time.Now())
 		if err != nil {
 			return nil, err
 		}
 		if _, err := saveSigningSecret(db, key, variantID, "profiles/"+id+".mobileprovision", content); err != nil {
 			return nil, errors.New("could not store the new Ad Hoc profile")
 		}
+		deleteOldFenfaProfiles(client, bundle.ID, profile.ID)
 		return content, nil
 	}
+}
+
+// adHocProfileMu serializes profile creation, so the profile stored last is
+// never one a concurrent signing deleted from the Apple account.
+var adHocProfileMu sync.Mutex
+
+// fenfaProfileName matches the names CreateAdHocProfile gives profiles.
+var fenfaProfileName = regexp.MustCompile(`^Fenfa \d{14} `)
+
+// deleteOldFenfaProfiles removes Ad Hoc profiles Fenfa created earlier for a
+// bundle ID, leaving keep and every profile made elsewhere. Builds signed
+// with a deleted profile still install: the profile is embedded in the IPA.
+// It only keeps the Apple account tidy, so failures are logged, not returned.
+func deleteOldFenfaProfiles(client *apple.Client, bundleResourceID, keep string) {
+	profiles, err := client.BundleIDProfiles(bundleResourceID)
+	if err != nil {
+		log.Printf("[signing] list old Ad Hoc profiles: %v", err)
+		return
+	}
+	for _, p := range profiles {
+		if p.ID == keep || p.Attributes.ProfileType != apple.ProfileTypeIOSAdHoc || !fenfaProfileName.MatchString(p.Attributes.Name) {
+			continue
+		}
+		if err := client.DeleteProfile(p.ID); err != nil {
+			log.Printf("[signing] delete old Ad Hoc profile %s: %v", p.Attributes.Name, err)
+		}
+	}
+}
+
+// profileListsDevices reports whether a profile provisions every device.
+func profileListsDevices(data []byte, devices []apple.Device) bool {
+	var profile struct {
+		Devices []string `plist:"ProvisionedDevices"`
+	}
+	if _, err := plist.Unmarshal(extractPlistFromCMS(data), &profile); err != nil {
+		return false
+	}
+	listed := make(map[string]bool, len(profile.Devices))
+	for _, u := range profile.Devices {
+		listed[strings.ToLower(u)] = true
+	}
+	for _, d := range devices {
+		if !listed[strings.ToLower(d.Attributes.UDID)] {
+			return false
+		}
+	}
+	return true
 }
 
 // generatedIOSIdentity is the team secret holding a certificate Fenfa

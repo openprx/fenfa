@@ -34,6 +34,7 @@ const (
 	webhookChangelogMax = 1500 // runes of each changelog shown in a DingTalk card
 
 	webhookEventRelease = "release.published"
+	webhookEventDevice  = "device.pending"
 	webhookEventTest    = "test"
 )
 
@@ -66,11 +67,21 @@ type webhookRelease struct {
 	DownloadURL string    `json:"download_url"`
 }
 
+// webhookDevice is an iOS device waiting for an admin to register it with Apple.
+type webhookDevice struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Model     string `json:"model"`
+	OSVersion string `json:"os_version"`
+	AdminURL  string `json:"admin_url"`
+}
+
 // webhookPayload is the body sent to "json" webhooks.
 type webhookPayload struct {
 	Event    string           `json:"event"`
 	Product  webhookProduct   `json:"product"`
 	Releases []webhookRelease `json:"releases"`
+	Device   *webhookDevice   `json:"device,omitempty"`
 }
 
 // RunWebhookNotifier announces new releases to product webhooks until the
@@ -199,6 +210,9 @@ var platformNames = map[string]string{"ios": "iOS", "android": "Android", "macos
 // dingTalkActionCard renders the payload as a DingTalk actionCard: a markdown
 // summary with one button per platform and one for the install page.
 func dingTalkActionCard(pl webhookPayload) gin.H {
+	if pl.Device != nil {
+		return dingTalkDeviceCard(pl)
+	}
 	title := pl.Product.Name + " 新版本"
 	if n := len(pl.Releases); n > 0 {
 		title += " " + pl.Releases[n-1].Version
@@ -261,6 +275,54 @@ func dingTalkActionCard(pl webhookPayload) gin.H {
 		orientation = "1"
 	}
 	return gin.H{"msgtype": "actionCard", "actionCard": gin.H{"title": title, "text": b.String(), "btnOrientation": orientation, "btns": btns}}
+}
+
+// dingTalkDeviceCard asks an admin to register a tester's device with Apple.
+func dingTalkDeviceCard(pl webhookPayload) gin.H {
+	d := pl.Device
+	title := pl.Product.Name + " 有新设备待登记"
+	// The device reports its own name; keep it on one line of the card.
+	name := strings.Join(strings.Fields(coalesceFirstNonEmpty(d.Name, d.Model, d.ID)), " ")
+	var b strings.Builder
+	fmt.Fprintf(&b, "#### %s\n\n- 设备：%s\n", title, name)
+	if d.Model != "" && d.OSVersion != "" {
+		fmt.Fprintf(&b, "- 型号：%s · iOS %s\n", d.Model, d.OSVersion)
+	} else if d.Model != "" {
+		fmt.Fprintf(&b, "- 型号：%s\n", d.Model)
+	}
+	fmt.Fprintf(&b, "\n请管理员在后台「设备与设置 → iOS 设备」点「登记 Apple」。开了服务端签名的平台会自动重签最新版本，其他平台需要重新上传。[去登记](%s)\n", d.AdminURL)
+	return gin.H{"msgtype": "actionCard", "actionCard": gin.H{"title": title, "text": b.String(), "btnOrientation": "1",
+		"btns": []gin.H{{"title": "去登记", "actionURL": dingTalkExternalURL(d.AdminURL)}}}}
+}
+
+// notifyPendingDevice tells the product's webhook, if any, that a tester
+// registered a device an admin still has to register with Apple. It is a
+// one-shot reminder, so a failure is logged and not retried.
+func notifyPendingDevice(db *gorm.DB, cfg *config.Config, variantID string, dev store.IOSDevice) {
+	ctx, err := loadVariantProductContext(db, variantID)
+	if err != nil {
+		log.Printf("[webhook] pending device: %v", err)
+		return
+	}
+	var h store.ProductWebhook
+	if err := db.Where("product_id = ?", ctx.Product.ID).Limit(1).Find(&h).Error; err != nil || h.ProductID == "" {
+		if err != nil {
+			log.Printf("[webhook] pending device: %v", err)
+		}
+		return
+	}
+	d := publicDomainsForRequest(db, cfg, nil)
+	pl := webhookPayload{
+		Event:    webhookEventDevice,
+		Product:  webhookProduct{ID: ctx.Product.ID, Slug: ctx.Product.Slug, Name: ctx.Product.Name, URL: d.Primary + "/products/" + productPathKey(ctx.Product)},
+		Releases: []webhookRelease{},
+		Device:   &webhookDevice{ID: dev.ID, Name: dev.DeviceName, Model: dev.Model, OSVersion: dev.OSVersion, AdminURL: d.Primary + "/admin/#/devices"},
+	}
+	sendCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := sendWebhook(sendCtx, h, pl); err != nil {
+		log.Printf("[webhook] product %s pending device: %v", h.ProductID, err)
+	}
 }
 
 // dingTalkExternalURL wraps a link so DingTalk opens it in the system browser

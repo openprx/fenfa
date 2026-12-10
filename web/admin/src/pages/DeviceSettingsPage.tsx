@@ -11,7 +11,8 @@ import type { EventItem, IOSDevice, IOSVariantOption, SystemSettings, VariantOpt
 
 export type DeviceSettingsView = 'devices' | 'records' | 'settings' | 'signing'
 const VIEWS: [DeviceSettingsView, string][] = [['devices', 'iOS 设备'], ['records', '分发记录'], ['settings', '系统设置'], ['signing', '签名']]
-const EVENT_TYPES = ['visit', 'click', 'download', 'install', 'bind', 'upload']
+const EVENT_TYPES = ['visit', 'click', 'download', 'install', 'bind', 'upload', 'resign', 'resign_failed']
+const resigningNote = (n?: number) => (n ? `正在后台重签 ${n} 个 iOS 版本，结果见「分发记录」。` : '')
 const STAT_META = [['visit', '访问'], ['click', '点击'], ['download', '下载'], ['upload', '上传']] as const
 const EMPTY_SETTINGS = {
   organization: '', primaryDomain: '', downloadDomain: '', uploadDomain: '', storageType: 'local' as 'local' | 's3',
@@ -71,10 +72,10 @@ function DevicesPanel() {
   async function registerOne(d: IOSDevice) {
     setBusy(true)
     try {
-      await registerDeviceToApple(d.id)
+      const r = await registerDeviceToApple(d.id)
       setDevices((cur) => cur.map((x) => (x.id === d.id ? { ...x, apple_registered: true } : x)))
       setSelected((cur) => { const n = new Set(cur); n.delete(d.id); return n })
-      notify(`已登记 ${d.device_name || d.udid}`, 'success')
+      notify(r.resigning ? `已登记 ${d.device_name || d.udid}。${resigningNote(r.resigning)}` : `已登记 ${d.device_name || d.udid}`, 'success')
     } catch (e) { notify(e instanceof Error ? e.message : '登记失败', 'danger') } finally { setBusy(false) }
   }
   async function registerSelected() {
@@ -84,7 +85,7 @@ function DevicesPanel() {
       const r = await registerDevicesBatch(ids)
       const failed = r.results.filter((x) => !x.success).map((x) => x.device_id)
       setSelected(new Set(failed))
-      setNotice(`成功 ${r.success_count} 台，失败 ${r.fail_count} 台。${failed.length ? '失败项已保留勾选，可一键重试。' : ''}`)
+      setNotice(`成功 ${r.success_count} 台，失败 ${r.fail_count} 台。${failed.length ? '失败项已保留勾选，可一键重试。' : ''}${resigningNote(r.resigning)}`)
       notify(failed.length ? `${r.fail_count} 台登记失败，可重试` : '批量登记完成', failed.length ? 'danger' : 'success')
       await load()
     } catch (e) { notify(e instanceof Error ? e.message : '批量登记失败', 'danger') } finally { setBusy(false) }
@@ -203,7 +204,9 @@ function RecordsPanel() {
                 <span className={joinClasses('event-type', `event-type--${ev.type}`)}>{eventTypeLabel(ev.type)}</span>
                 <span className="event-target">{variantNames.get(ev.variant_id) || ev.variant_id || ev.release_id || '—'}</span>
                 <span className="event-ip">{ev.ip || '—'}</span>
-                <span className="event-ua" title={ev.ua}>{ev.ua || '—'}</span>
+                {ev.type === 'resign_failed'
+                  ? <span className="event-ua" title={ev.extra}>{ev.extra}</span>
+                  : <span className="event-ua" title={ev.ua}>{ev.ua || '—'}</span>}
               </div>
             ))}
           </div>

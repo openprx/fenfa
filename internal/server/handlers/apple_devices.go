@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/openprx/fenfa/internal/apple"
+	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -86,7 +87,7 @@ func AppleListDevices(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-func RegisterDeviceToApple(db *gorm.DB) gin.HandlerFunc {
+func RegisterDeviceToApple(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
 		if id == "" {
@@ -112,11 +113,11 @@ func RegisterDeviceToApple(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusInternalServerError, "APPLE_REGISTER_FAILED", err.Error())
 			return
 		}
-		okJSON(c, http.StatusOK, gin.H{"message": msg, "apple_device_id": appleID})
+		okJSON(c, http.StatusOK, gin.H{"message": msg, "apple_device_id": appleID, "resigning": resignForNewDevices(db, cfg, []string{dev.UDID})})
 	}
 }
 
-func BatchRegisterDevicesToApple(db *gorm.DB) gin.HandlerFunc {
+func BatchRegisterDevicesToApple(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			DeviceIDs []string `json:"device_ids"`
@@ -138,6 +139,7 @@ func BatchRegisterDevicesToApple(db *gorm.DB) gin.HandlerFunc {
 		}
 		results := make([]map[string]any, 0, len(req.DeviceIDs))
 		okCount, failCount := 0, 0
+		var udids []string
 		for _, id := range req.DeviceIDs {
 			res := map[string]any{"device_id": id}
 			if dev, exists := byID[id]; !exists {
@@ -149,9 +151,10 @@ func BatchRegisterDevicesToApple(db *gorm.DB) gin.HandlerFunc {
 			} else {
 				res["success"], res["message"], res["apple_device_id"] = true, msg, appleID
 				okCount++
+				udids = append(udids, dev.UDID)
 			}
 			results = append(results, res)
 		}
-		okJSON(c, http.StatusOK, gin.H{"success_count": okCount, "fail_count": failCount, "results": results})
+		okJSON(c, http.StatusOK, gin.H{"success_count": okCount, "fail_count": failCount, "results": results, "resigning": resignForNewDevices(db, cfg, udids)})
 	}
 }
