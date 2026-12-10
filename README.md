@@ -42,7 +42,7 @@ Set `-e FENFA_MCP_ENABLED=true` (or `server.mcp_enabled`) and `FENFA_PRIMARY_DOM
 
 ### Personal tokens
 
-Admins can issue one token per person (`ffp_...`) and assign products to it. The holder sees and fully controls only those products, plus products they create, across the CLI, REST, and MCP. Settings, devices, events, Apple registration, and token management stay limited to configured admin tokens. The plaintext is shown once; only its hash is stored. Manage tokens on the admin "Tokens" page or with `fenfa token create --name <person> --products <slug,...>`, `fenfa token update`, and `fenfa token delete --yes`.
+Admins can issue one token per person (`ffp_...`) and assign products to it. The holder sees and fully controls only those products, plus products they create, across the CLI, REST, and MCP. Settings, devices, events, Apple registration, and token management stay limited to configured admin tokens. The holder can also sign in to the admin console with it and sees only their products, plus the option to create new ones. The plaintext is shown once, at creation or rotation; only its hash is stored. Rotating issues a new secret and invalidates the old one at once, keeping the name and products. Manage tokens on the admin "Tokens" page or with `fenfa token create --name <person> --products <slug,...>`, `fenfa token update`, `fenfa token rotate --yes`, and `fenfa token delete --yes`.
 
 ### Release webhooks
 

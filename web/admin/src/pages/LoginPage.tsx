@@ -23,7 +23,7 @@ export function LoginPage({ onLogin, notice }: { onLogin: () => void; notice?: s
   async function submit(e: FormEvent) {
     e.preventDefault()
     const value = token.trim()
-    if (!value) { setError('请输入管理员 Token'); return }
+    if (!value) { setError('请输入 Token'); return }
     setBusy(true); setError('')
     try { await verifyToken(value); setToken(value); onLogin() }
     catch (err) { setError(err instanceof ApiError && err.status === 403 ? 'Token 无效，请检查后重试' : err instanceof Error ? err.message : '验证失败') }
@@ -36,11 +36,11 @@ export function LoginPage({ onLogin, notice }: { onLogin: () => void; notice?: s
       <main className="login-main">
         <div className="login-panel">
           <h1 className="login-title">管理后台</h1>
-          <p className="login-sub">输入管理员 Token 以管理产品、发布版本与设备。</p>
+          <p className="login-sub">输入管理员 Token，或管理员发给你的个人 Token（ffp_ 开头）。个人 Token 只能看到并管理分配给自己的产品，也可以新建自己的产品。</p>
           {notice ? <p className="login-notice">{notice}</p> : null}
           <form className="login-form" onSubmit={submit}>
             <div className="field">
-              <label htmlFor="admin-token">管理员 Token</label>
+              <label htmlFor="admin-token">Token</label>
               <div className={token ? 'token-field token-field--filled' : 'token-field'}>
                 <input
                   ref={inputRef} id="admin-token" name="admin-token" className="input" type={revealed ? 'text' : 'password'}

@@ -249,6 +249,37 @@ func AdminUpdateAccessToken(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
+// AdminRotateAccessToken replaces a token's secret and returns the new
+// plaintext once. The old secret stops working at once; the token ID, name,
+// and product grants stay.
+func AdminRotateAccessToken(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var t store.AccessToken
+		if err := db.Where("id = ?", c.Param("tokenID")).First(&t).Error; err != nil {
+			if isMissingRecord(err) {
+				errJSON(c, http.StatusNotFound, "NOT_FOUND", "token not found")
+			} else {
+				errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			}
+			return
+		}
+		secret := middleware.PersonalTokenPrefix + randHexN(24)
+		t.TokenHash, t.TokenPrefix = middleware.HashToken(secret), secret[:12]
+		if err := db.Model(&t).Updates(map[string]any{"token_hash": t.TokenHash, "token_prefix": t.TokenPrefix}).Error; err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			return
+		}
+		granted, err := tokenProducts(db, []string{t.ID})
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			return
+		}
+		item := accessTokenPayload(t, granted[t.ID])
+		item["token"] = secret
+		okJSON(c, http.StatusOK, gin.H{"token": item})
+	}
+}
+
 // AdminDeleteAccessToken revokes a token immediately.
 func AdminDeleteAccessToken(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {

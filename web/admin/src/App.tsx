@@ -28,7 +28,7 @@ export function App() {
   useEffect(() => { if (authed) void reload().catch(() => undefined) }, [authed, reload])
   useEffect(() => { if (authed) whoAmI().then((w) => setIsAdmin(w.scope === 'admin')).catch(() => setIsAdmin(false)) }, [authed])
   useEffect(() => {
-    const onErr = () => { clearToken(); setAuthed(false); setProducts([]); setNotice('登录已失效，请重新输入管理员 Token。') }
+    const onErr = () => { clearToken(); setAuthed(false); setProducts([]); setNotice('登录已失效，请重新输入 Token。') }
     window.addEventListener(AUTH_ERROR_EVENT, onErr)
     return () => window.removeEventListener(AUTH_ERROR_EVENT, onErr)
   }, [])

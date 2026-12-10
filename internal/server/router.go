@@ -136,6 +136,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	admin.POST("/api/tokens", handlers.AdminCreateAccessToken(db))
 	admin.PUT("/api/tokens/:tokenID", handlers.AdminUpdateAccessToken(db))
 	admin.DELETE("/api/tokens/:tokenID", handlers.AdminDeleteAccessToken(db))
+	admin.POST("/api/tokens/:tokenID/rotate", handlers.AdminRotateAccessToken(db))
 	admin.GET("/api/products/:productID/webhook", handlers.AdminGetProductWebhook(db))
 	admin.PUT("/api/products/:productID/webhook", handlers.AdminPutProductWebhook(db))
 	admin.DELETE("/api/products/:productID/webhook", handlers.AdminDeleteProductWebhook(db))

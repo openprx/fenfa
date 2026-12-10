@@ -97,6 +97,7 @@ func (a *App) runSchema(_ []string) error {
 			{"path": "token list", "description": "List personal access tokens and their products (admin token only)"},
 			{"path": "token create", "description": "Create a personal token for one person; the plaintext is printed once. The token fully controls its products, may create products (auto-granted), and works for CLI, REST, and MCP", "flags": []string{"--name", "--products"}},
 			{"path": "token update <token-id>", "description": "Rename a token or replace its products (--products \"\" removes all)", "flags": []string{"--name", "--products"}},
+			{"path": "token rotate <token-id>", "description": "Replace a token's secret, keeping its name and products; the new plaintext is printed once and the old token stops working at once", "flags": []string{"--yes"}},
 			{"path": "token delete <token-id>", "description": "Revoke a personal token immediately", "flags": []string{"--yes", "--force"}},
 			{"path": "skill print", "description": "Print embedded Fenfa Agent SKILL.md", "flags": []string{"--file"}},
 			{"path": "skill install", "description": "Install embedded Fenfa Agent Skill", "flags": []string{"--target", "--dir", "--force"}},

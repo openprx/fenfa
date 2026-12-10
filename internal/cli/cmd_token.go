@@ -13,12 +13,44 @@ func (a *App) runToken(ctx context.Context, args []string) error {
 	del := func(r []string) error {
 		return a.confirmDelete(r, "token", "fenfa token delete <token-id> --yes", func(c *client.Client, id string) error { return c.DeleteToken(ctx, id) })
 	}
-	return a.dispatch(args, "token", "fenfa token <list|create|update|delete> [flags]", map[string]func([]string) error{
+	return a.dispatch(args, "token", "fenfa token <list|create|update|rotate|delete> [flags]", map[string]func([]string) error{
 		"list": func(r []string) error { return a.runTokenList(ctx) }, "ls": func(r []string) error { return a.runTokenList(ctx) },
 		"create": func(r []string) error { return a.runTokenSave(ctx, r, true) },
 		"update": func(r []string) error { return a.runTokenSave(ctx, r, false) },
+		"rotate": func(r []string) error { return a.runTokenRotate(ctx, r) },
 		"delete": del, "rm": del, "revoke": del,
 	})
+}
+
+// runTokenRotate replaces a token's secret. The old secret stops working at
+// once, so it needs --yes like delete.
+func (a *App) runTokenRotate(ctx context.Context, args []string) error {
+	usage := "fenfa token rotate <token-id> --yes"
+	if a.Global.Help {
+		fmt.Fprintln(a.Stdout, "Usage: "+usage)
+		return nil
+	}
+	fs := flag.NewFlagSet("token rotate", flag.ContinueOnError)
+	yes := fs.Bool("yes", false, "")
+	pos, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return &UsageError{Code: "INVALID_ARGS", Message: "usage: " + usage}
+	}
+	if !*yes {
+		return &UsageError{Code: "CONFIRMATION_REQUIRED", Message: "rotating invalidates the current token at once; pass --yes"}
+	}
+	c, _, err := a.newClient(true)
+	if err != nil {
+		return err
+	}
+	t, err := c.RotateToken(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	return a.emit(t, "Rotated token %s for %s; the old token no longer works.\n\n  %s\n\nCopy it now: it is shown only once.\n", t.ID, t.Name, t.Token)
 }
 
 func tokenProductNames(t client.AccessToken) string {

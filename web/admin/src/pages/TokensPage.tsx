@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Field, Modal, useFeedback } from '../components/Feedback'
-import { copyText, createToken, deleteToken, listTokens, updateToken } from '../lib/api'
+import { copyText, createToken, deleteToken, listTokens, rotateToken, updateToken } from '../lib/api'
 import { formatDateTime } from '../lib/format'
 import type { AccessToken, ProductSummary } from '../types'
 
@@ -12,7 +12,7 @@ export function TokensPage({ products }: { products: ProductSummary[] }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [editing, setEditing] = useState<Editing | null>(null)
-  const [created, setCreated] = useState<AccessToken | null>(null)
+  const [shown, setShown] = useState<{ token: AccessToken; rotated: boolean } | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true); setError('')
@@ -25,6 +25,13 @@ export function TokensPage({ products }: { products: ProductSummary[] }) {
     if (!ok) return
     try { await deleteToken(t.id); setTokens((cur) => cur.filter((x) => x.id !== t.id)); notify('已吊销', 'success') }
     catch (e) { notify(e instanceof Error ? e.message : '吊销失败', 'danger') }
+  }
+
+  async function rotate(t: AccessToken) {
+    const ok = await confirm({ title: `轮转「${t.name}」的 Token？`, message: '会生成一个新 Token，旧 Token 立即失效：用它登录的 CLI、MCP、CI 和管理后台会马上被拒绝，需要换成新 Token。使用人和产品权限不变。', confirmText: '轮转', danger: true })
+    if (!ok) return
+    try { const res = await rotateToken(t.id); setTokens((cur) => cur.map((x) => (x.id === t.id ? res.token : x))); setShown({ token: res.token, rotated: true }) }
+    catch (e) { notify(e instanceof Error ? e.message : '轮转失败', 'danger') }
   }
 
   return (
@@ -48,6 +55,7 @@ export function TokensPage({ products }: { products: ProductSummary[] }) {
               </div>
               <div className="row-actions">
                 <button type="button" className="text-btn" onClick={() => setEditing({ mode: 'edit', token: t })}>编辑</button>
+                <button type="button" className="text-btn" onClick={() => void rotate(t)}>轮转</button>
                 <button type="button" className="text-btn text-btn--danger" onClick={() => void revoke(t)}>吊销</button>
               </div>
             </div>
@@ -58,11 +66,11 @@ export function TokensPage({ products }: { products: ProductSummary[] }) {
         <TokenForm editing={editing} products={products} onClose={() => setEditing(null)} onSaved={(t, isNew) => {
           setEditing(null)
           setTokens((cur) => (isNew ? [...cur, t] : cur.map((x) => (x.id === t.id ? t : x))))
-          if (isNew) setCreated(t)
+          if (isNew) setShown({ token: t, rotated: false })
           else notify('已保存', 'success')
         }} />
       ) : null}
-      {created ? <CreatedModal token={created} onClose={() => setCreated(null)} /> : null}
+      {shown ? <SecretModal token={shown.token} rotated={shown.rotated} onClose={() => setShown(null)} /> : null}
     </>
   )
 }
@@ -120,12 +128,12 @@ function TokenForm({ editing, products, onClose, onSaved }: {
   )
 }
 
-function CreatedModal({ token, onClose }: { token: AccessToken; onClose: () => void }) {
+function SecretModal({ token, rotated, onClose }: { token: AccessToken; rotated: boolean; onClose: () => void }) {
   const { notify } = useFeedback()
   const secret = token.token || ''
   return (
-    <Modal title="Token 已创建" onClose={onClose}>
-      <p className="warn-line">请现在复制并交给{token.name}。关闭后无法再次查看，丢失只能吊销重建。</p>
+    <Modal title={rotated ? 'Token 已轮转' : 'Token 已创建'} onClose={onClose}>
+      <p className="warn-line">请现在复制并交给{token.name}。{rotated ? '旧 Token 已失效。' : ''}关闭后无法再次查看，丢失可以再次轮转。</p>
       <div className="secret-box">
         <code>{secret}</code>
         <button type="button" className="copy-btn" onClick={async () => { const ok = await copyText(secret); notify(ok ? '已复制' : '复制失败，请手动选择', ok ? 'success' : 'danger') }}>复制</button>
@@ -133,6 +141,7 @@ function CreatedModal({ token, onClose }: { token: AccessToken; onClose: () => v
       <p className="hint-line">{token.name}在自己电脑上登录 CLI：</p>
       <pre className="cmd">{`printf '%s' "$TOKEN" | fenfa auth login --server ${window.location.origin} --token-stdin`}</pre>
       <p className="hint-line">接入 MCP：请求头 <code>Authorization: Bearer &lt;Token&gt;</code></p>
+      <p className="hint-line">也可以用它登录本管理后台（{window.location.origin}/admin），只会看到分配给自己的产品，并可以新建产品。</p>
       <div className="modal-actions"><button type="button" className="btn btn--primary" onClick={onClose}>我已复制</button></div>
     </Modal>
   )

@@ -445,6 +445,15 @@ func (c *Client) UpdateToken(ctx context.Context, id string, in AccessTokenInput
 	}
 	return &w.Token, nil
 }
+func (c *Client) RotateToken(ctx context.Context, id string) (*AccessToken, error) {
+	w, err := doReq[struct {
+		Token AccessToken `json:"token"`
+	}](c, ctx, http.MethodPost, "/admin/api/tokens/"+url.PathEscape(id)+"/rotate", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &w.Token, nil
+}
 func (c *Client) DeleteToken(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/admin/api/tokens/"+url.PathEscape(id), nil, nil, nil)
 }

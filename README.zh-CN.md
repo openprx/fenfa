@@ -33,11 +33,12 @@ fenfa skill install --target agents && fenfa schema
 
 ### 个人 Token
 
-管理员可以为每个人签发独立 Token（`ffp_` 开头），并分配可操作的产品。持有人在 CLI、REST 与 MCP 中只能看到并完全控制分配给自己的产品，自己新建的产品自动归自己；系统设置、设备、事件、Apple 注册与 Token 管理仍只对配置的管理员 Token 开放。Token 明文只在创建时显示一次，数据库只保存哈希；可在管理后台「Token」页管理，或：
+管理员可以为每个人签发独立 Token（`ffp_` 开头），并分配可操作的产品。持有人在 CLI、REST 与 MCP 中只能看到并完全控制分配给自己的产品，自己新建的产品自动归自己；系统设置、设备、事件、Apple 注册与 Token 管理仍只对配置的管理员 Token 开放。持有人也可以直接用它登录管理后台，只看到并管理自己的产品，也能新建产品。Token 明文只在创建或轮转时显示一次，数据库只保存哈希；轮转会换成新 Token、旧 Token 立即失效，使用人和产品权限不变。可在管理后台「Token」页管理，或：
 
 ```bash
 fenfa token create --name "张三" --products my-app,other-app   # 输出一次性明文
 fenfa token update tok_xxx --products my-app                   # 替换产品；--products "" 清空
+fenfa token rotate tok_xxx --yes                               # 轮转：输出新的一次性明文，旧 Token 立即失效
 fenfa token delete tok_xxx --yes                               # 立即吊销
 ```
 
