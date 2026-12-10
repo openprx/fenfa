@@ -492,7 +492,7 @@ func TestFormalTerminationProofs(t *testing.T) {
 	_, _ = w2.Write([]byte(`<inset drawable="@drawable/a"/>`))
 	_ = zw.Close()
 	zr, _ := zip.NewReader(bytes.NewReader(zb.Bytes()), int64(zb.Len()))
-	if img := loadDrawableImage(zr, "@drawable/a", 64, 0); img != nil {
+	if img := loadDrawableImage(zr, nil, "@drawable/a", 64, 0); img != nil {
 		t.Fatalf("cyclic drawable unexpectedly returned image")
 	}
 

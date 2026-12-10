@@ -39,6 +39,10 @@ type uploadParams struct {
 	Build                                                       int64
 	IconBase64, Filename, SavedFilePath                         string
 	BackfillIdentifier                                          bool
+	// ParsedIcon is the icon found in the package; it only fills an empty
+	// product icon (HasIcon false). IconBase64, sent with the upload, always applies.
+	ParsedIcon string
+	HasIcon    bool
 }
 
 func parseUploadFormTarget(c *gin.Context, db *gorm.DB) (uploadTarget, *multipart.FileHeader, string, bool) {
@@ -81,7 +85,7 @@ func Upload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			ProductName: target.Product.Name, LegacyAppID: target.LegacyAppID, Platform: target.Variant.Platform,
 			Identifier: target.Variant.Identifier, Version: c.PostForm("version"), Build: build,
 			Channel: c.PostForm("channel"), MinOS: coalesceFirstNonEmpty(c.PostForm("min_os"), target.Variant.MinOS),
-			Changelog: c.PostForm("changelog"), IconBase64: c.PostForm("icon_base64"),
+			Changelog: c.PostForm("changelog"), IconBase64: c.PostForm("icon_base64"), HasIcon: target.Product.IconPath != "",
 		})
 	}
 }
@@ -129,6 +133,7 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			VariantID: target.Variant.ID, ProductID: target.Product.ID, ProductSlug: target.Product.Slug,
 			ProductName: target.Product.Name, LegacyAppID: target.LegacyAppID, Platform: target.Variant.Platform,
 			Identifier: target.Variant.Identifier, MinOS: target.Variant.MinOS, SavedFilePath: origPath,
+			HasIcon: target.Product.IconPath != "",
 		}
 		if p.Platform == "ios" {
 			p.Identifier, p.Version = coalesceFirstNonEmpty(strFromMap(parsed, "bundle_id"), p.Identifier), strFromMap(parsed, "version")
@@ -141,7 +146,7 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			p.MinOS = coalesceFirstNonEmpty(strFromMap(parsed, "min_sdk"), p.MinOS)
 		}
 		p.MinOS = coalesceFirstNonEmpty(c.PostForm("min_os"), strFromMap(parsed, "min_os"), p.MinOS)
-		p.IconBase64 = coalesceFirstNonEmpty(c.PostForm("icon_base64"), strFromMap(parsed, "icon_base64"))
+		p.IconBase64, p.ParsedIcon = c.PostForm("icon_base64"), strFromMap(parsed, "icon_base64")
 		p.BackfillIdentifier = target.Variant.Identifier == "" && p.Identifier != ""
 		p.Version = coalesceFirstNonEmpty(c.PostForm("version"), p.Version)
 		if v := c.PostForm("build"); v != "" {
@@ -173,8 +178,12 @@ func validateRasterIcon(data []byte) bool {
 		return false
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	return err == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= 4096 && cfg.Height <= 4096 &&
-		(format == "png" || format == "jpeg" || format == "gif")
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 ||
+		(format != "png" && format != "jpeg" && format != "gif") {
+		return false
+	}
+	_, _, err = image.Decode(bytes.NewReader(data))
+	return err == nil
 }
 
 func safeUploadFilename(raw, ext string) string {
@@ -249,7 +258,7 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 	if p.Platform == "ios" {
 		profile = readProvisioningProfile(release.ID, destPath)
 	}
-	iconData := extractUploadIcon(c, p.IconBase64, destPath, ext)
+	iconData := extractUploadIcon(c, p, destPath, ext)
 
 	var uploadedS3 *s3client.Client
 	var uploadedS3Key string
@@ -388,8 +397,11 @@ func stageUploadFile(c *gin.Context, file *multipart.FileHeader, ext, savedPath,
 	return hex.EncodeToString(h.Sum(nil)), n, true
 }
 
-func extractUploadIcon(c *gin.Context, iconB64, destPath, ext string) []byte {
-	if iconB64 != "" {
+// extractUploadIcon returns the product icon to store: the one sent with the
+// upload, or else one found in the package while the product has no icon yet,
+// so a release never replaces an icon that is already set.
+func extractUploadIcon(c *gin.Context, p uploadParams, destPath, ext string) []byte {
+	decode := func(iconB64 string) []byte {
 		if i := strings.Index(iconB64, "base64,"); i >= 0 {
 			iconB64 = iconB64[i+7:]
 		}
@@ -397,6 +409,15 @@ func extractUploadIcon(c *gin.Context, iconB64, destPath, ext string) []byte {
 			return data
 		}
 		return nil
+	}
+	if p.IconBase64 != "" {
+		return decode(p.IconBase64)
+	}
+	if p.HasIcon {
+		return nil
+	}
+	if p.ParsedIcon != "" {
+		return decode(p.ParsedIcon)
 	}
 	if ext == ".dmg" || ext == ".exe" {
 		return desktopPackageIcon(c.Request.Context(), destPath, ext)

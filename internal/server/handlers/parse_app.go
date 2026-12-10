@@ -3,11 +3,15 @@ package handlers
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
+	"compress/zlib"
 	"crypto/sha1"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/xml"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/draw"
@@ -29,6 +33,7 @@ import (
 	"github.com/iineva/bom/pkg/asset"
 	"github.com/srwiley/oksvg"
 	"github.com/srwiley/rasterx"
+	_ "golang.org/x/image/webp"
 	"howett.net/plist"
 )
 
@@ -173,8 +178,12 @@ func parseAPKFromPath(path, origFilename string, fileSize int64) (gin.H, error) 
 	if zr, err := zip.OpenReader(path); err == nil {
 		defer zr.Close()
 		idx := indexZipFiles(zr.File)
+		var table *apkparser.ResourceTable
+		if t, err := apkparser.ParseResourceTable(bytes.NewReader(readZipLimited(idx["resources.arsc"], maxArchiveMemberBytes))); err == nil {
+			table = t
+		}
 		iconRef := coalesceFirstNonEmpty(man.Application.Icon, man.Application.RoundIcon)
-		if icon := coalesceFirstNonEmpty(extractAPKIconByRef(&zr.Reader, idx, iconRef), extractAPKIconHeuristicFromReader(&zr.Reader, idx)); icon != "" {
+		if icon := coalesceFirstNonEmpty(extractAPKIconByRef(&zr.Reader, idx, table, iconRef), extractAPKIconHeuristicFromReader(&zr.Reader, idx, table)); icon != "" {
 			res["icon_base64"] = icon
 		}
 	}
@@ -197,7 +206,19 @@ func findBestAPKResImg(zr *zip.Reader, base string) *zip.File {
 	return best
 }
 
-func extractAPKIconByRef(zr *zip.Reader, idx map[string]*zip.File, iconRef string) string {
+func extractAPKIconByRef(zr *zip.Reader, idx map[string]*zip.File, table *apkparser.ResourceTable, iconRef string) string {
+	// The manifest parser resolves the icon to a file such as res/BW.xml. With
+	// shortened resource names (aapt2 --shorten-resource-paths) that path is the
+	// only way to find it.
+	if f := idx[iconRef]; f != nil && strings.HasPrefix(iconRef, "res/") {
+		if !strings.HasSuffix(strings.ToLower(iconRef), ".xml") {
+			if s := imageToBase64(readZipLimited(f, maxArchiveMemberBytes)); s != "" {
+				return s
+			}
+		} else if img := loadDrawableImage(zr, table, iconRef, 512, 0); img != nil {
+			return encodePNGDataURL(img)
+		}
+	}
 	base := normResBase(iconRef)
 	if base == "" {
 		return ""
@@ -205,7 +226,23 @@ func extractAPKIconByRef(zr *zip.Reader, idx map[string]*zip.File, iconRef strin
 	if s := imageToBase64(readZipLimited(findBestAPKResImg(zr, base), maxArchiveMemberBytes)); s != "" {
 		return s
 	}
-	return extractAPKIconFromAdaptiveXML(zr, idx, base)
+	return extractAPKIconFromAdaptiveXML(zr, idx, table, base)
+}
+
+// apkXML returns f as text XML. Built APKs store compiled XML, which is decoded
+// with the resource table: references then read as res/ paths and colors as
+// decimal ARGB.
+func apkXML(f *zip.File, table *apkparser.ResourceTable) []byte {
+	data := readZipLimited(f, maxArchiveMemberBytes)
+	if len(data) < 2 || data[0] != 0x03 || data[1] != 0x00 {
+		return data
+	}
+	var buf bytes.Buffer
+	enc := xml.NewEncoder(&buf)
+	if apkparser.ParseXml(bytes.NewReader(data), enc, table) != nil || enc.Flush() != nil {
+		return nil
+	}
+	return buf.Bytes()
 }
 
 func extractAPKIconHeuristic(apkPath string) string {
@@ -214,7 +251,7 @@ func extractAPKIconHeuristic(apkPath string) string {
 		return ""
 	}
 	defer zr.Close()
-	return extractAPKIconHeuristicFromReader(&zr.Reader, indexZipFiles(zr.File))
+	return extractAPKIconHeuristicFromReader(&zr.Reader, indexZipFiles(zr.File), nil)
 }
 
 func bestSquareIconCandidate(files []*zip.File, re *regexp.Regexp, skipNinePatch bool) *zip.File {
@@ -242,7 +279,7 @@ func bestSquareIconCandidate(files []*zip.File, re *regexp.Regexp, skipNinePatch
 	return best
 }
 
-func extractAPKIconHeuristicFromReader(zr *zip.Reader, idx map[string]*zip.File) string {
+func extractAPKIconHeuristicFromReader(zr *zip.Reader, idx map[string]*zip.File, table *apkparser.ResourceTable) string {
 	var bestLauncher, bestAny *zip.File
 	for _, f := range zr.File {
 		low := strings.ToLower(f.Name)
@@ -260,13 +297,13 @@ func extractAPKIconHeuristicFromReader(zr *zip.Reader, idx map[string]*zip.File)
 	}
 	for _, f := range zr.File {
 		low := strings.ToLower(f.Name)
-		if reAPKAdaptiveXML.MatchString(low) && bytes.Contains(readZipLimited(f, maxArchiveMemberBytes), []byte("<adaptive-icon")) {
-			if s := extractAPKIconFromAdaptiveXML(zr, idx, strings.TrimSuffix(filepath.Base(low), filepath.Ext(low))); s != "" {
+		if reAPKAdaptiveXML.MatchString(low) && bytes.Contains(apkXML(f, table), []byte("<adaptive-icon")) {
+			if s := extractAPKIconFromAdaptiveXML(zr, idx, table, strings.TrimSuffix(filepath.Base(low), filepath.Ext(low))); s != "" {
 				return s
 			}
 		}
 		if reAPKLauncherVec.MatchString(low) {
-			if data := readZipLimited(f, maxArchiveMemberBytes); bytes.Contains(data, []byte("<vector")) {
+			if data := apkXML(f, table); bytes.Contains(data, []byte("<vector")) {
 				if img := renderVectorDrawableToImage(data, 512); img != nil {
 					return encodePNGDataURL(img)
 				}
@@ -344,13 +381,22 @@ func parseIPAFromZip(zr *zip.Reader, origFilename string, fileSize int64) (gin.H
 
 func strFromMap(m map[string]any, key string) string { s, _ := m[key].(string); return s }
 
-func extractAPKIconFromAdaptiveXML(zr *zip.Reader, idx map[string]*zip.File, base string) string {
+func extractAPKIconFromAdaptiveXML(zr *zip.Reader, idx map[string]*zip.File, table *apkparser.ResourceTable, base string) string {
 	var xmlData []byte
 	for _, d := range []string{"mipmap-anydpi-v26", "drawable-anydpi-v26", "mipmap-anydpi", "drawable-anydpi"} {
-		if xmlData = readZipLimited(idx["res/"+d+"/"+base+".xml"], maxArchiveMemberBytes); len(xmlData) > 0 {
+		if xmlData = apkXML(idx["res/"+d+"/"+base+".xml"], table); len(xmlData) > 0 {
 			break
 		}
 	}
+	if img := adaptiveIconImage(zr, table, xmlData, 512, 0); img != nil {
+		return encodePNGDataURL(img)
+	}
+	return ""
+}
+
+// adaptiveIconImage composites an <adaptive-icon>'s background and foreground
+// and crops to the 72x72dp middle of the 108x108dp layers that launchers show.
+func adaptiveIconImage(zr *zip.Reader, table *apkparser.ResourceTable, xmlData []byte, outSize, depth int) image.Image {
 	var ai struct {
 		Background struct {
 			Drawable string `xml:"drawable,attr"`
@@ -360,56 +406,71 @@ func extractAPKIconFromAdaptiveXML(zr *zip.Reader, idx map[string]*zip.File, bas
 		} `xml:"foreground"`
 	}
 	if len(xmlData) == 0 || xml.Unmarshal(xmlData, &ai) != nil {
-		return ""
+		return nil
 	}
-	bgVal, bgRef, bgColor := strings.TrimSpace(ai.Background.Drawable), "", ""
-	if strings.HasPrefix(bgVal, "#") || strings.HasPrefix(strings.ToLower(bgVal), "0x") {
-		bgColor = bgVal
-	} else {
-		bgRef = bgVal
-	}
-	const outSize = 512
+	bgVal, bgRef := strings.TrimSpace(ai.Background.Drawable), ""
 	var bgFill *image.Uniform
-	if hexCol, a := parseAndroidColor(bgColor); len(hexCol) == 7 {
+	if hexCol, a := parseAndroidColor(bgVal); len(hexCol) != 7 {
+		bgRef = bgVal
+	} else {
 		r, _ := strconv.ParseUint(hexCol[1:3], 16, 8)
 		g, _ := strconv.ParseUint(hexCol[3:5], 16, 8)
 		b, _ := strconv.ParseUint(hexCol[5:7], 16, 8)
 		bgFill = &image.Uniform{C: color.NRGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: uint8(a*255 + 0.5)}}
 	}
-	bgImg, fgImg := loadDrawableImage(zr, bgRef, outSize, 0), loadDrawableImage(zr, ai.Foreground.Drawable, outSize, 0)
+	full := outSize * 3 / 2
+	bgImg, fgImg := loadDrawableImage(zr, table, bgRef, full, depth), loadDrawableImage(zr, table, ai.Foreground.Drawable, full, depth)
 	if fgImg == nil && bgImg == nil && bgFill == nil {
-		return ""
+		return nil
 	}
-	canvas := image.NewRGBA(image.Rect(0, 0, outSize, outSize))
+	canvas := image.NewRGBA(image.Rect(0, 0, full, full))
 	if bgFill != nil {
 		draw.Draw(canvas, canvas.Bounds(), bgFill, image.Point{}, draw.Src)
 	}
 	for _, img := range []image.Image{bgImg, fgImg} {
 		if img != nil {
-			draw.Draw(canvas, canvas.Bounds(), scaleImageToFit(img, outSize), image.Point{}, draw.Over)
+			draw.Draw(canvas, canvas.Bounds(), scaleImageToFit(img, full), image.Point{}, draw.Over)
 		}
 	}
-	return encodePNGDataURL(canvas)
+	m := (full - outSize) / 2
+	return canvas.SubImage(image.Rect(m, m, m+outSize, m+outSize))
 }
 
-func loadDrawableImage(zr *zip.Reader, ref string, size, depth int) image.Image {
+// loadDrawableImage loads a drawable by reference (@mipmap/name) or by the
+// res/ path compiled XML resolves it to.
+func loadDrawableImage(zr *zip.Reader, table *apkparser.ResourceTable, ref string, size, depth int) image.Image {
 	base := normResBase(ref)
 	if depth > 2 || base == "" {
 		return nil
 	}
-	if b := readZipLimited(findBestAPKResImg(zr, base), maxArchiveMemberBytes); b != nil {
-		if cfg, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil && cfg.Width <= maxIconDim && cfg.Height <= maxIconDim {
-			if img, _, err := image.Decode(bytes.NewReader(b)); err == nil {
-				return scaleImageToFit(img, size)
+	var xmls []*zip.File
+	if strings.HasPrefix(ref, "res/") {
+		for _, f := range zr.File {
+			if f.Name != ref {
+				continue
+			}
+			if !strings.HasSuffix(strings.ToLower(ref), ".xml") {
+				return decodeDrawable(readZipLimited(f, maxArchiveMemberBytes), size)
+			}
+			xmls = append(xmls, f)
+		}
+	} else {
+		if img := decodeDrawable(readZipLimited(findBestAPKResImg(zr, base), maxArchiveMemberBytes), size); img != nil {
+			return img
+		}
+		for _, f := range zr.File {
+			if low := strings.ToLower(f.Name); (strings.HasPrefix(low, "res/mipmap") || strings.HasPrefix(low, "res/drawable")) && strings.HasSuffix(low, "/"+base+".xml") {
+				xmls = append(xmls, f)
 			}
 		}
 	}
-	for _, f := range zr.File {
-		low := strings.ToLower(f.Name)
-		if (!strings.HasPrefix(low, "res/mipmap") && !strings.HasPrefix(low, "res/drawable")) || !strings.HasSuffix(low, "/"+base+".xml") {
-			continue
+	for _, f := range xmls {
+		data := apkXML(f, table)
+		if bytes.Contains(data, []byte("<adaptive-icon")) {
+			if img := adaptiveIconImage(zr, table, data, size, depth+1); img != nil {
+				return img
+			}
 		}
-		data := readZipLimited(f, maxArchiveMemberBytes)
 		if bytes.Contains(data, []byte("<vector")) {
 			if img := renderVectorDrawableToImage(data, size); img != nil {
 				return img
@@ -422,13 +483,22 @@ func loadDrawableImage(zr *zip.Reader, ref string, size, depth int) image.Image 
 			}
 			if t, ok := tok.(xml.StartElement); ok {
 				for _, a := range t.Attr {
-					if (a.Name.Local == "src" || a.Name.Local == "drawable") && strings.HasPrefix(a.Value, "@") {
-						if img := loadDrawableImage(zr, a.Value, size, depth+1); img != nil {
+					if (a.Name.Local == "src" || a.Name.Local == "drawable") && (strings.HasPrefix(a.Value, "@") || strings.HasPrefix(a.Value, "res/")) {
+						if img := loadDrawableImage(zr, table, a.Value, size, depth+1); img != nil {
 							return img
 						}
 					}
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func decodeDrawable(b []byte, size int) image.Image {
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil && cfg.Width <= maxIconDim && cfg.Height <= maxIconDim {
+		if img, _, err := image.Decode(bytes.NewReader(b)); err == nil {
+			return scaleImageToFit(img, size)
 		}
 	}
 	return nil
@@ -548,7 +618,7 @@ func vectorDrawableToSVG(xmlData []byte) (string, bool) {
 		if sa < 1 {
 			fmt.Fprintf(&b, ` stroke-opacity="%0.3f"`, sa)
 		}
-		if strings.EqualFold(p.FillType, "evenOdd") {
+		if strings.EqualFold(p.FillType, "evenOdd") || p.FillType == "1" {
 			b.WriteString(` fill-rule="evenodd"`)
 		}
 		b.WriteString("/>")
@@ -557,16 +627,26 @@ func vectorDrawableToSVG(xmlData []byte) (string, bool) {
 	return b.String(), true
 }
 
+// parseAndroidColor reads #RRGGBB, #AARRGGBB (or 0x...), or the signed
+// decimal ARGB that compiled XML uses, as "#rrggbb" and an alpha in 0..1.
 func parseAndroidColor(s string) (string, float64) {
-	s = strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "#"), "0x")
-	if len(s) == 8 {
-		a, _ := strconv.ParseUint(s[0:2], 16, 8)
-		return "#" + s[2:8], float64(a) / 255.0
+	s = strings.ToLower(strings.TrimSpace(s))
+	hex := strings.TrimPrefix(strings.TrimPrefix(s, "#"), "0x")
+	var v uint64
+	if hex != s && (len(hex) == 6 || len(hex) == 8) {
+		n, err := strconv.ParseUint(hex, 16, 32)
+		if err != nil {
+			return "", 1
+		}
+		if v = n; len(hex) == 6 {
+			v |= 0xff000000
+		}
+	} else if n, err := strconv.ParseInt(s, 10, 64); err == nil && hex == s {
+		v = uint64(uint32(n))
+	} else {
+		return "", 1
 	}
-	if len(s) == 6 {
-		return "#" + s, 1
-	}
-	return "", 1
+	return fmt.Sprintf("#%06x", v&0xffffff), float64(v>>24) / 255.0
 }
 
 func extractIPAIcon(zr *zip.Reader, idx map[string]*zip.File, appDir string, info ipaInfoPlist) string {
@@ -625,21 +705,114 @@ func extractIPAIconFromAssetsCar(idx map[string]*zip.File, appDir string, info i
 	return ""
 }
 
+// imageToBase64 returns b as a PNG data URL, or "" when it does not decode:
+// a browser could not show it either. PNGs are kept as is; Apple's CgBI PNGs
+// and other formats are re-encoded.
 func imageToBase64(b []byte) string {
 	if len(b) == 0 {
 		return ""
 	}
-	if cfg, err := png.DecodeConfig(bytes.NewReader(b)); err == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxIconDim && cfg.Height <= maxIconDim {
+	if isCgBI(b) {
+		if img := decodeCgBI(b); img != nil {
+			return encodePNGDataURL(img)
+		}
+		return ""
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxIconDim || cfg.Height > maxIconDim {
+		return ""
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		return ""
+	}
+	if format == "png" {
 		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b)
 	}
-	if cfg, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxIconDim && cfg.Height <= maxIconDim {
-		if img, _, err := image.Decode(bytes.NewReader(b)); err == nil {
-			if s := encodePNGDataURL(img); s != "" {
-				return s
+	return encodePNGDataURL(img)
+}
+
+const pngSignature = "\x89PNG\r\n\x1a\n"
+
+// isCgBI reports whether b is an Xcode-optimized PNG, whose first chunk is CgBI.
+func isCgBI(b []byte) bool {
+	return len(b) > 16 && string(b[:8]) == pngSignature && string(b[12:16]) == "CgBI"
+}
+
+// decodeCgBI decodes an Xcode-optimized PNG: image data compressed as raw
+// deflate without a zlib header, and pixels stored as premultiplied BGRA. It
+// rewrites the file as a standard PNG, decodes it, and swaps the channels back.
+func decodeCgBI(b []byte) image.Image {
+	var out, idat bytes.Buffer
+	out.WriteString(pngSignature)
+	chunk := func(typ string, data []byte) {
+		var hdr [8]byte
+		binary.BigEndian.PutUint32(hdr[:4], uint32(len(data)))
+		copy(hdr[4:], typ)
+		out.Write(hdr[:])
+		out.Write(data)
+		crc := crc32.NewIEEE()
+		crc.Write(hdr[4:])
+		crc.Write(data)
+		out.Write(binary.BigEndian.AppendUint32(nil, crc.Sum32()))
+	}
+	limit := int64(0)
+	for p := len(pngSignature); p+12 <= len(b); {
+		n := int(binary.BigEndian.Uint32(b[p:]))
+		if n < 0 || n > len(b)-p-12 {
+			return nil
+		}
+		typ, data := string(b[p+4:p+8]), b[p+8:p+8+n]
+		p += 12 + n
+		switch typ {
+		case "CgBI":
+		case "IHDR":
+			if n < 8 {
+				return nil
 			}
+			w, h := int64(binary.BigEndian.Uint32(data)), int64(binary.BigEndian.Uint32(data[4:]))
+			if w <= 0 || h <= 0 || w > maxIconDim || h > maxIconDim {
+				return nil
+			}
+			limit = (w*8 + 1) * h
+			chunk(typ, data)
+		case "IDAT":
+			idat.Write(data)
+		case "IEND":
+			raw, err := io.ReadAll(io.LimitReader(flate.NewReader(&idat), limit+1))
+			if err != nil || int64(len(raw)) > limit {
+				return nil
+			}
+			var z bytes.Buffer
+			zw := zlib.NewWriter(&z)
+			if _, err := zw.Write(raw); err != nil || zw.Close() != nil {
+				return nil
+			}
+			chunk("IDAT", z.Bytes())
+			chunk("IEND", nil)
+			img, err := png.Decode(&out)
+			if err != nil {
+				return nil
+			}
+			switch m := img.(type) {
+			case *image.NRGBA: // premultiplied BGRA, so the result is an RGBA
+				rgba := image.NewRGBA(m.Rect)
+				for i := 0; i+3 < len(m.Pix); i += 4 {
+					rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2], rgba.Pix[i+3] = m.Pix[i+2], m.Pix[i+1], m.Pix[i], m.Pix[i+3]
+				}
+				return rgba
+			case *image.RGBA: // opaque BGR
+				for i := 0; i+3 < len(m.Pix); i += 4 {
+					m.Pix[i], m.Pix[i+2] = m.Pix[i+2], m.Pix[i]
+				}
+				return m
+			}
+			return nil
+		default:
+			chunk(typ, data)
 		}
 	}
-	return "data:" + safeIconContentType(b) + ";base64," + base64.StdEncoding.EncodeToString(b)
+	return nil
 }
 
 type parsedProvision struct {
