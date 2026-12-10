@@ -13,11 +13,14 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -403,27 +406,37 @@ func validAdHocProfile(data []byte, identifier string, cert *x509.Certificate) b
 	return false
 }
 
+// notarizeMacRelease notarizes and staples a dmg, pkg, or zipped .app. With a
+// Developer ID identity configured, it first signs the dmg or pkg itself, or
+// the app inside a zip (with the hardened runtime, keeping its entitlements).
 func notarizeMacRelease(ctx context.Context, work, dir, input, output string, settings store.SystemSettings) (bool, error) {
 	ext := detectFileExt(input)
-	staple := ext == ".dmg" || ext == ".pkg"
-	if staple {
+	identity := filepath.Join(dir, "developer-id.p12")
+	sign := []string{"sign", "-C", "/dev/null", "--p12-file", identity, "--p12-password-file", filepath.Join(dir, "password")}
+	_, err := os.Stat(identity)
+	hasIdentity := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, errors.New("could not read the macOS Developer ID identity")
+	}
+	target, app := output, ""
+	if ext == ".zip" {
+		if app, err = extractMacApp(input, filepath.Join(work, "app")); err != nil {
+			return false, err
+		}
+		if hasIdentity && runSigningTool(ctx, work, "rcodesign", append(sign, "--for-notarization", app)...) != nil {
+			return false, errors.New("could not sign the macOS app with the configured Developer ID")
+		}
+		target = app
+	} else {
 		if err := copyFile(input, output); err != nil {
 			return false, errors.New("could not stage macOS installer for notarization")
 		}
 		if runSigningTool(ctx, work, "rcodesign", "staple", "-C", "/dev/null", output) == nil {
 			return true, nil
 		}
-		identity := filepath.Join(dir, "developer-id.p12")
-		if _, err := os.Stat(identity); err == nil {
-			if runSigningTool(ctx, work, "rcodesign", "sign", "-C", "/dev/null",
-				"--p12-file", identity, "--p12-password-file", filepath.Join(dir, "password"), output) != nil {
-				return false, errors.New("could not sign the macOS installer with the configured Developer ID")
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return false, errors.New("could not read the macOS Developer ID identity")
+		if hasIdentity && runSigningTool(ctx, work, "rcodesign", append(sign, output)...) != nil {
+			return false, errors.New("could not sign the macOS installer with the configured Developer ID")
 		}
-	} else {
-		output = input
 	}
 	key, _ := pem.Decode([]byte(settings.ApplePrivateKey))
 	if key == nil || settings.AppleKeyID == "" || settings.AppleIssuerID == "" {
@@ -440,14 +453,175 @@ func notarizeMacRelease(ctx context.Context, work, dir, input, output string, se
 	if os.WriteFile(credsPath, creds, 0o600) != nil {
 		return false, errors.New("could not stage notarization credentials")
 	}
-	args := []string{"notarize", "-C", "/dev/null", "--api-key-file", credsPath, "--wait", "--max-wait-seconds", "1200"}
-	if staple {
-		args = append(args, "--staple")
-	}
-	if runSigningTool(ctx, work, "rcodesign", append(args, output)...) != nil {
+	if runSigningTool(ctx, work, "rcodesign", "notarize", "-C", "/dev/null", "--api-key-file", credsPath,
+		"--wait", "--max-wait-seconds", "1200", "--staple", target) != nil {
 		return false, errors.New("Apple notarization or stapling failed; check the Developer ID signatures and the Apple Notary history")
 	}
-	return staple, nil
+	if app != "" {
+		if err := zipMacApp(app, output); err != nil {
+			return false, errors.New("could not package the notarized macOS app")
+		}
+	}
+	return true, nil
+}
+
+// maxMacAppBytes caps the unpacked size of a zipped macOS app.
+const maxMacAppBytes = 4 << 30
+
+// extractMacApp unpacks a zip holding one top-level .app into dir and returns
+// the app's path. AppleDouble files ("._*", __MACOSX/) are dropped: on a Mac
+// they are extended attributes, and sealing them as files would break the
+// signature once the zip is opened. Symlinks may only point down within their
+// own directory, so nothing is written outside the app.
+func extractMacApp(zipPath, dir string) (string, error) {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", errors.New("could not open the macOS zip")
+	}
+	defer zr.Close()
+	badEntry := errors.New("macOS zip contains an unsupported archive entry")
+	app, left := "", int64(maxMacAppBytes)
+	for _, f := range zr.File {
+		name := strings.TrimSuffix(f.Name, "/")
+		if name == "__MACOSX" || strings.HasPrefix(name, "__MACOSX/") || strings.HasPrefix(path.Base(name), "._") {
+			continue
+		}
+		if name == "" || path.Clean(name) != name || path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") || strings.ContainsAny(name, "\\\x00") {
+			return "", badEntry
+		}
+		top, _, _ := strings.Cut(name, "/")
+		if !strings.HasSuffix(top, ".app") || (app != "" && top != app) {
+			return "", errors.New("macOS zip must hold exactly one .app at its top level")
+		}
+		app = top
+		dst := filepath.Join(dir, filepath.FromSlash(name))
+		mode := f.Mode()
+		if mode.IsDir() {
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				return "", errors.New("could not unpack the macOS app")
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return "", errors.New("could not unpack the macOS app")
+		}
+		if mode&os.ModeSymlink != 0 {
+			target := string(readZipLimited(f, 4096))
+			if target == "" || path.IsAbs(target) || slices.Contains(strings.Split(target, "/"), "..") {
+				return "", badEntry
+			}
+			if err := os.Symlink(target, dst); err != nil {
+				return "", badEntry
+			}
+			continue
+		}
+		if !mode.IsRegular() {
+			return "", badEntry
+		}
+		perm := os.FileMode(0o644)
+		if mode&0o111 != 0 {
+			perm = 0o755
+		}
+		n, err := extractZipFile(f, dst, perm, left)
+		if err != nil {
+			return "", err
+		}
+		left -= n
+	}
+	if app == "" {
+		return "", errors.New("macOS zip must hold exactly one .app at its top level")
+	}
+	return filepath.Join(dir, app), nil
+}
+
+// extractZipFile writes one entry to a new file at dst, failing on duplicates
+// or once more than limit bytes would be written.
+func extractZipFile(f *zip.File, dst string, perm os.FileMode, limit int64) (int64, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return 0, errors.New("could not read the macOS zip")
+	}
+	defer rc.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return 0, errors.New("macOS zip contains an unsupported archive entry")
+	}
+	n, err := io.Copy(out, io.LimitReader(rc, limit+1))
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return 0, errors.New("could not unpack the macOS app")
+	}
+	if n > limit {
+		return 0, errors.New("macOS app is too large")
+	}
+	return n, nil
+}
+
+// zipMacApp archives app with the bundle at the top level, keeping symlinks
+// and executable bits so Archive Utility restores it intact.
+func zipMacApp(app, output string) error {
+	out, err := os.Create(output)
+	if err != nil {
+		return err
+	}
+	zw := zip.NewWriter(out)
+	base := filepath.Dir(app)
+	err = filepath.WalkDir(app, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		h, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(base, p)
+		if err != nil {
+			return err
+		}
+		h.Name = filepath.ToSlash(rel)
+		switch {
+		case d.IsDir():
+			h.Name += "/"
+			_, err = zw.CreateHeader(h)
+			return err
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			w, err := zw.CreateHeader(h)
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(w, target)
+			return err
+		}
+		h.Method = zip.Deflate
+		w, err := zw.CreateHeader(h)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.Copy(w, f)
+		return err
+	})
+	if cerr := zw.Close(); err == nil {
+		err = cerr
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 func runSigningTool(ctx context.Context, work, tool string, args ...string) error {
