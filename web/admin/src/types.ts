@@ -38,6 +38,8 @@ export interface SystemSettings {
   apple_key_id?: string; apple_issuer_id?: string; apple_team_id?: string
 }
 export interface BatchRegisterResult { device_id: string; success: boolean; message?: string; error?: string; apple_device_id?: string }
+export type WebhookKind = 'dingtalk' | 'json'
+export interface ProductWebhook { configured: boolean; kind?: WebhookKind; host?: string; secret_set: boolean }
 export interface WhoAmI { scope: 'admin' | 'member' | 'upload'; scopes: string[]; token_id?: string; name?: string; product_ids?: string[] }
 export interface AccessToken {
   id: string; name: string; token_prefix: string; product_ids: string[]; products: Array<{ id: string; slug: string; name: string }>

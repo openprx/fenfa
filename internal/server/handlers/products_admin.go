@@ -575,6 +575,9 @@ func deleteProductCascade(db *gorm.DB, p store.Product) error {
 		if err := tx.Where("product_id = ?", p.ID).Delete(&store.AccessTokenProduct{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("product_id = ?", p.ID).Delete(&store.ProductWebhook{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&p).Error
 	}); err != nil {
 		return err

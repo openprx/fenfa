@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { Icon } from '../components/Icon'
 import { Field, Modal, useFeedback } from '../components/Feedback'
-import { copyText, createVariant, deleteProduct, deleteRelease, deleteVariant, getProduct, parseApp, updateProduct, updateVariant, uploadRelease, type UploadResponse } from '../lib/api'
+import {
+  copyText, createVariant, deleteProduct, deleteProductWebhook, deleteRelease, deleteVariant, getProduct, getProductWebhook, parseApp,
+  saveProductWebhook, testProductWebhook, updateProduct, updateVariant, uploadRelease, type UploadResponse,
+} from '../lib/api'
 import { firstLine, formatBytes, formatDateTime, isProfileExpired, joinClasses, platformLabel, releaseLabel } from '../lib/format'
 import { navigate } from '../lib/router'
-import type { AdminVariant, Platform, ProductDetail } from '../types'
+import type { AdminVariant, Platform, ProductDetail, ProductWebhook, WebhookKind } from '../types'
 
 const PLATFORMS: Platform[] = ['ios', 'android', 'macos', 'windows', 'linux']
 const PLATFORM_DEFAULTS: Record<Platform, { arch: string; installer: string; minOS: string; accept: string }> = {
@@ -15,7 +18,7 @@ const PLATFORM_DEFAULTS: Record<Platform, { arch: string; installer: string; min
 const variantLabel = (v: AdminVariant) => [v.arch, v.installer_type ? `.${v.installer_type}` : '', v.min_os ? `${platformLabel(v.platform)} ${v.min_os}+` : ''].filter(Boolean).join(' · ')
 const variantOptLabel = (v: AdminVariant) => `${v.arch ? `${v.arch} · ` : ''}${v.installer_type ? `.${v.installer_type}` : platformLabel(v.platform)}`
 
-export function WorkbenchPage({ productID, onChanged }: { productID: string; onChanged: () => void }) {
+export function WorkbenchPage({ productID, isAdmin, onChanged }: { productID: string; isAdmin: boolean; onChanged: () => void }) {
   const { notify, confirm } = useFeedback()
   const [detail, setDetail] = useState<ProductDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -23,7 +26,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
   const [activePlatform, setActivePlatform] = useState<Platform>('ios')
   const [activeVariantID, setActiveVariantID] = useState('')
   const [publishing, setPublishing] = useState(false)
-  const [modal, setModal] = useState<null | { kind: 'product' } | { kind: 'variant'; variant: AdminVariant | null }>(null)
+  const [modal, setModal] = useState<null | { kind: 'product' } | { kind: 'webhook' } | { kind: 'variant'; variant: AdminVariant | null }>(null)
   const [copied, setCopied] = useState(false)
   const [savingState, setSavingState] = useState(false)
 
@@ -80,6 +83,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
       <div className="wb-manage">
         <button type="button" className="text-btn" onClick={() => setModal({ kind: 'product' })}>编辑产品</button><span className="dot-sep" aria-hidden="true" />
         <button type="button" className="text-btn" disabled={savingState} onClick={async () => { setSavingState(true); await runAction(() => updateProduct(product.id, { published: !product.published }).then(() => {}), product.published ? '产品已下架' : '产品已公开'); setSavingState(false) }}>{product.published ? '下架产品' : '公开产品'}</button><span className="dot-sep" aria-hidden="true" />
+        {isAdmin ? <><button type="button" className="text-btn" onClick={() => setModal({ kind: 'webhook' })}>更新通知</button><span className="dot-sep" aria-hidden="true" /></> : null}
         <button type="button" className="text-btn text-btn--danger" onClick={() => confirmRemove('删除产品', `将永久删除「${product.name}」及其全部平台、版本与安装包文件，此操作不可撤销。`, '删除产品', () => deleteProduct(product.id).then(() => {}), '产品已删除', () => { onChanged(); navigate('/products') })}>删除产品</button>
       </div>
       {groups.length === 0 ? (
@@ -125,6 +129,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
         </>
       )}
       {modal?.kind === 'product' ? <EditProductModal product={product} onClose={() => setModal(null)} onSaved={async () => { setModal(null); await load(); onChanged() }} />
+        : modal?.kind === 'webhook' ? <WebhookModal productID={product.id} onClose={() => setModal(null)} />
         : modal?.kind === 'variant' ? <VariantModal productID={product.id} platform={modal.variant?.platform || activePlatform} variant={modal.variant} onClose={() => setModal(null)} onSaved={async (v) => { setModal(null); setActivePlatform(v.platform); setActiveVariantID(v.id); await load(); onChanged() }} /> : null}
     </>
   )
@@ -151,6 +156,64 @@ function EditProductModal({ product, onClose, onSaved }: { product: ProductDetai
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="modal-actions"><button type="button" className="btn btn--soft" onClick={onClose}>取消</button><button type="submit" className="btn btn--primary" disabled={saving}>{saving ? '正在保存…' : '保存'}</button></div>
       </form>
+    </Modal>
+  )
+}
+
+const WEBHOOK_KINDS: [WebhookKind, string][] = [['dingtalk', '钉钉机器人'], ['json', '通用 JSON']]
+const WEBHOOK_HINTS: Record<WebhookKind, string> = {
+  dingtalk: '在钉钉群设置 → 机器人 → 添加自定义机器人，复制 Webhook 地址。安全设置推荐「加签」，把 SEC 开头的密钥填在下方；如果用「自定义关键词」，关键词请设为「新版本」。',
+  json: 'Fenfa 会把版本信息以 JSON POST 到这个地址。填写密钥后，请求头 X-Fenfa-Signature 带有 sha256=HMAC-SHA256(密钥, 请求体)。',
+}
+
+function WebhookModal({ productID, onClose }: { productID: string; onClose: () => void }) {
+  const { notify, confirm } = useFeedback()
+  const [current, setCurrent] = useState<ProductWebhook | null>(null)
+  const [f, setF] = useState({ kind: 'dingtalk' as WebhookKind, url: '', secret: '' })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    getProductWebhook(productID).then((w) => { setCurrent(w); if (w.kind) setF((c) => ({ ...c, kind: w.kind as WebhookKind })) })
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : '加载失败'))
+  }, [productID])
+  const configured = Boolean(current?.configured)
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true); setError('')
+    try { await fn() } catch (e) { setError(e instanceof Error ? e.message : '操作失败') } finally { setBusy(false) }
+  }
+  function save(e: FormEvent) {
+    e.preventDefault()
+    if (!configured && !f.url.trim()) { setError('请填写 Webhook 地址'); return }
+    void run(async () => {
+      setCurrent(await saveProductWebhook(productID, { kind: f.kind, url: f.url.trim() || undefined, secret: f.secret.trim() || undefined }))
+      setF((c) => ({ ...c, url: '', secret: '' })); notify('更新通知已保存', 'success')
+    })
+  }
+  async function remove() {
+    if (!await confirm({ title: '删除更新通知', message: '删除后，这个产品发布新版本时不再发送通知。', confirmText: '删除', danger: true })) return
+    await run(async () => { setCurrent(await deleteProductWebhook(productID)); setF({ kind: 'dingtalk', url: '', secret: '' }); notify('更新通知已删除', 'success') })
+  }
+
+  return (
+    <Modal title="更新通知" onClose={() => { if (!busy) onClose() }}>
+      {current === null && !error ? <p className="empty-line">正在加载…</p> : (
+        <form className="form-stack" onSubmit={save}>
+          <div className="seg seg--start" role="tablist" aria-label="通知类型">
+            {WEBHOOK_KINDS.map(([k, label]) => <button key={k} type="button" role="tab" className={joinClasses('seg-btn', f.kind === k && 'seg-btn--on')} onClick={() => setF({ ...f, kind: k })}>{label}</button>)}
+          </div>
+          <p className="hint-line">{WEBHOOK_HINTS[f.kind]}</p>
+          <Field label="Webhook 地址"><input className="input" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder={configured ? `已配置（${current?.host}），留空保持不变` : 'https://oapi.dingtalk.com/robot/send?access_token=…'} autoComplete="off" /></Field>
+          <Field label={f.kind === 'dingtalk' ? '加签密钥（可选）' : '签名密钥（可选）'}><input className="input" type="password" value={f.secret} onChange={(e) => setF({ ...f, secret: e.target.value })} placeholder={current?.secret_set ? '已配置，留空保持不变；要去掉请删除后重新添加' : f.kind === 'dingtalk' ? 'SEC…' : '留空则不签名'} autoComplete="new-password" /></Field>
+          <p className="hint-line">同一产品连续上传多个安装包时，会在最后一个上传完成约 2 分钟后合并成一条消息，包含各平台版本、下载链接和更新内容。</p>
+          {error ? <p className="form-error" role="alert">{error}</p> : null}
+          <div className="modal-actions">
+            {configured ? <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void remove()}>删除</button> : null}
+            {configured ? <button type="button" className="btn btn--soft" disabled={busy} onClick={() => void run(async () => { await testProductWebhook(productID); notify('测试消息已发送', 'success') })}>发送测试消息</button> : null}
+            <button type="submit" className="btn btn--primary" disabled={busy}>{busy ? '正在处理…' : '保存'}</button>
+          </div>
+        </form>
+      )}
     </Modal>
   )
 }

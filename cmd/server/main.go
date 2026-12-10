@@ -12,6 +12,7 @@ import (
 
 	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/server"
+	"github.com/openprx/fenfa/internal/server/handlers"
 	"github.com/openprx/fenfa/internal/store"
 	"github.com/openprx/fenfa/internal/web"
 )
@@ -79,6 +80,7 @@ func main() {
 	g.StaticFS("/static/front", http.FS(web.Front()))
 	g.StaticFS("/static/admin", http.FS(web.Admin()))
 	server.RegisterRoutes(g, db, cfg)
+	go handlers.RunWebhookNotifier(db, cfg)
 
 	if cfg.Server.Port == "" {
 		cfg.Server.Port = "8000"

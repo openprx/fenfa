@@ -183,6 +183,18 @@ type SigningPolicy struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
+// ProductWebhook announces a product's new releases to a DingTalk bot or a
+// generic JSON endpoint. URL and Secret are credentials and are never
+// returned by the API. Releases created after NotifiedAt are not announced yet.
+type ProductWebhook struct {
+	ProductID  string `gorm:"primaryKey;size:64"`
+	Kind       string `gorm:"size:16"` // "dingtalk" or "json"
+	URL        string `gorm:"type:text"`
+	Secret     string `gorm:"size:512"`
+	NotifiedAt time.Time
+	UpdatedAt  time.Time
+}
+
 // SigningSecret is one AES-256-GCM sealed signing file. Scope is "team" for
 // Apple identities shared by every variant, or a variant ID.
 type SigningSecret struct {

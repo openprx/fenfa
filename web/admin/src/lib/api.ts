@@ -1,4 +1,4 @@
-import type { AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ReleaseUpdateInput, SystemSettings, VariantOption, WhoAmI } from '../types'
+import type { AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, SystemSettings, VariantOption, WebhookKind, WhoAmI } from '../types'
 
 const TOKEN_KEY = 'fenfa_admin_token'
 export const AUTH_ERROR_EVENT = 'fenfa:auth-error'
@@ -23,6 +23,8 @@ const ERR_MAP: Array<[RegExp, string]> = [
   [/primary domain is required/i, '主域名不能为空'], [/organization is required/i, '组织名称不能为空'],
   [/settings not found/i, '系统设置不存在'], [/Apple API credentials not configured/i, 'Apple API 凭据尚未配置'],
   [/Apple API not configured/i, 'Apple API 尚未配置'], [/Failed to create client/i, 'Apple 凭据无效'],
+  [/webhook url is required/i, '请填写 Webhook 地址'], [/webhook url must be/i, 'Webhook 地址须以 http:// 或 https:// 开头'],
+  [/webhook not configured/i, '尚未配置更新通知'],
   [/network/i, '网络连接失败，请稍后重试'],
 ]
 
@@ -30,6 +32,7 @@ export function translateApiMessage(message?: string, code?: string): string {
   const raw = message || ''
   if (code === 'PARSE_ERROR' || /parse error/i.test(raw)) return '安装包解析失败，请确认文件完整'
   if (code === 'SIGNING_FAILED') return `签名或公证失败，版本未发布。${raw}`
+  if (code === 'WEBHOOK_FAILED') return `测试消息发送失败：${raw}`
   return ERR_MAP.find(([p]) => p.test(raw))?.[1] || raw || '请求失败'
 }
 
@@ -65,6 +68,10 @@ export const updateVariant = (id: string, input: Partial<AdminVariant>) => jsonR
 export const deleteVariant = (id: string) => jsonReq<void>(`/admin/api/variants/${enc(id)}`, 'DELETE')
 export const updateRelease = (id: string, input: ReleaseUpdateInput) => jsonReq<{ release: AdminRelease }>(`/admin/api/releases/${enc(id)}`, 'PUT', input)
 export const deleteRelease = (id: string) => jsonReq<void>(`/admin/api/releases/${enc(id)}`, 'DELETE')
+export const getProductWebhook = (pid: string) => api<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`)
+export const saveProductWebhook = (pid: string, input: { kind: WebhookKind; url?: string; secret?: string }) => jsonReq<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`, 'PUT', input)
+export const deleteProductWebhook = (pid: string) => jsonReq<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`, 'DELETE')
+export const testProductWebhook = (pid: string) => jsonReq<{ sent: boolean }>(`/admin/api/products/${enc(pid)}/webhook/test`, 'POST')
 
 export interface ParseResult { app_name?: string; bundle_id?: string; package_name?: string; version?: string; version_name?: string; build?: string | number; version_code?: number; min_os?: string; platform?: string }
 export function parseApp(file: File): Promise<ParseResult> {

@@ -41,6 +41,10 @@ fenfa token update tok_xxx --products my-app                   # 替换产品；
 fenfa token delete tok_xxx --yes                               # 立即吊销
 ```
 
+### 更新通知（Webhook）
+
+管理员可以在产品页的「更新通知」里为每个产品配置一个 Webhook：钉钉自定义机器人（Markdown 消息，可选「加签」密钥；用「自定义关键词」时关键词设为 `新版本`），或通用 JSON 地址。同一产品的上传会合并：最后一个新版本上传 2 分钟内没有新包，就发出一条消息，列出各平台的版本、下载或安装链接和更新内容。未公开的产品或已下架的平台不会通知。JSON 地址收到 `{"event":"release.published","product":{id,slug,name,url},"releases":[{id,variant_id,platform,arch,version,build,channel,changelog,size_bytes,sha256,created_at,page_url,download_url}]}`；设置密钥后带 `X-Fenfa-Signature: sha256=<HMAC-SHA256(密钥, 请求体) 的十六进制>`。地址和密钥不会经 API 返回。
+
 ### 远程 MCP
 
 设置 `-e FENFA_MCP_ENABLED=true`（或 `server.mcp_enabled`）与 `FENFA_PRIMARY_DOMAIN`，宿主以 Streamable HTTP 连接 `/mcp` 并附带 `Authorization: Bearer <管理员或个人 Token>`。上传 Token 不能连接 MCP。
