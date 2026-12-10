@@ -190,7 +190,7 @@ func buildWebhookPayload(db *gorm.DB, cfg *config.Config, event string, p store.
 	return out
 }
 
-var webhookPlatformNames = map[string]string{"ios": "iOS", "android": "Android", "macos": "macOS", "windows": "Windows", "linux": "Linux"}
+var platformNames = map[string]string{"ios": "iOS", "android": "Android", "macos": "macOS", "windows": "Windows", "linux": "Linux"}
 
 // dingTalkActionCard renders the payload as a DingTalk actionCard: a markdown
 // summary with one button per platform and one for the install page.
@@ -211,7 +211,7 @@ func dingTalkActionCard(pl webhookPayload) gin.H {
 		}
 	}
 	label := func(r webhookRelease) string {
-		name := webhookPlatformNames[r.Platform]
+		name := platformNames[r.Platform]
 		if name == "" {
 			name = r.Platform
 		}

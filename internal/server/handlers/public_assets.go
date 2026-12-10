@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -109,6 +111,38 @@ func safeContentDisposition(filename string) string {
 	return "attachment"
 }
 
+// downloadFilename names a download "<product>-<version>-<build>-<platform>-<arch><ext>",
+// e.g. iSlate-Canary-0.2.0-65-macOS-arm64.dmg, whatever the uploaded file was called.
+// A non-ASCII product name falls back to the slug: some in-app browsers ignore
+// the RFC 5987 filename* that a non-ASCII name needs and save as "rel_xxx".
+func downloadFilename(p store.Product, v store.Variant, r store.Release, ext string) string {
+	name := filenamePart(p.Name)
+	if strings.IndexFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) >= 0 {
+		name = ""
+	}
+	parts := []string{coalesceFirstNonEmpty(name, filenamePart(p.Slug)), filenamePart(r.Version)}
+	if r.Build > 0 {
+		parts = append(parts, strconv.FormatInt(r.Build, 10))
+	}
+	parts = append(parts, coalesceFirstNonEmpty(platformNames[v.Platform], filenamePart(v.Platform)), filenamePart(v.Arch))
+	kept := parts[:0]
+	for _, s := range parts {
+		if s != "" {
+			kept = append(kept, s)
+		}
+	}
+	return strings.Join(kept, "-") + ext
+}
+
+// filenamePart keeps letters of any script, digits, '.', '_' and '-', and turns
+// each run of anything else (spaces, slashes, quotes) into one '-'.
+func filenamePart(s string) string {
+	words := strings.FieldsFunc(s, func(r rune) bool {
+		return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '_' || r == '-')
+	})
+	return strings.Trim(strings.Join(words, "-"), ".-")
+}
+
 func Download(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var rel store.Release
@@ -116,11 +150,14 @@ func Download(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "release not found")
 			return
 		}
+		ext := coalesceFirstNonEmpty(rel.FileExt, detectFileExt(rel.StoragePath))
+		filename := rel.StoragePath
 		if ctx, err := loadReleaseVariantContext(db, rel); err == nil {
 			if !ctx.Product.Published || !ctx.Variant.Published {
 				errJSON(c, http.StatusNotFound, "NOT_FOUND", "variant not published")
 				return
 			}
+			filename = downloadFilename(ctx.Product, ctx.Variant, rel, ext)
 		} else if rel.AppID != "" {
 			var app store.App
 			if db.Where("id = ?", rel.AppID).First(&app).Error != nil || !app.Published {
@@ -155,8 +192,8 @@ func Download(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "file missing")
 			return
 		}
-		c.Header("Content-Type", contentTypeForExt(coalesceFirstNonEmpty(rel.FileExt, detectFileExt(rel.StoragePath))))
-		c.Header("Content-Disposition", safeContentDisposition(rel.StoragePath))
+		c.Header("Content-Type", contentTypeForExt(ext))
+		c.Header("Content-Disposition", safeContentDisposition(filename))
 		c.Header("Cache-Control", "no-transform")
 		recordDownload()
 		c.File(rel.StoragePath)
