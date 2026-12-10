@@ -21,6 +21,10 @@ export function releaseSize(r?: ReleaseItem | null): string {
   return `${v.toFixed(v >= 100 || u === 0 ? 0 : 1)} ${units[u]}`
 }
 
+// One platform's own version, e.g. "0.2.0 (68)": platforms can sit on different builds.
+export const releaseLabel = (r?: ReleaseItem | null) =>
+  r?.version ? (r.build ? `${r.version} (${r.build})` : r.version) : ''
+
 export const releaseMeta = (r?: ReleaseItem | null) =>
   r ? [r.version || '', r.build ? `Build ${r.build}` : '', releaseSize(r)].filter(Boolean).join(' · ') : ''
 

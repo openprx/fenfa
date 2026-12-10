@@ -3,7 +3,7 @@ import { AppIcon } from './AppIcon'
 import { useQrCode } from '../hooks'
 import { copyText, postEvent, triggerDownload } from '../lib/api'
 import { archLabel, isAppleSiliconArch, isIntelArch, pickVariant, variantMatchesArch, type ClientInfo } from '../lib/platform'
-import { changelogLines, extLabel, formatReleaseTime, isProfileExpired, joinClasses, platformLabel, releaseSize, requirementsLabel } from '../lib/format'
+import { changelogLines, extLabel, formatReleaseTime, isProfileExpired, joinClasses, platformLabel, releaseLabel, releaseSize, requirementsLabel } from '../lib/format'
 import type { Platform, ProductPayload, ReleaseItem, VariantItem } from '../types'
 
 const DESKTOP_PLATFORMS: Platform[] = ['macos', 'windows', 'linux']
@@ -101,17 +101,16 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
               if (!pvs.length) return null
               const rec = client.platform === platform ? pvs.find((v) => variantMatchesArch(v, client.arch)) || pvs[0] : null
               const firstRel = selectedRelease(pvs[0], active)
-              const fb = active?.version && firstRel && firstRel.version !== active.version ? `当前 ${firstRel.version}` : ''
               return (
                 <div className="plat" key={platform}>
                   <div className="plat-head"><h2 className="plat-title">{platformLabel(platform)}</h2>{client.platform === platform ? <span className="your-os">你的系统</span> : null}</div>
-                  <p className="plat-req">{[requirementsLabel(platform, pvs[0].min_os, firstRel?.min_os, undefined, pvs[0].arch), fb].filter(Boolean).join(' · ')}</p>
+                  <p className="plat-req">{requirementsLabel(platform, pvs[0].min_os, firstRel?.min_os, undefined, pvs[0].arch)}</p>
                   <div className="dl-list">
                     {pvs.map((v) => {
                       const rel = selectedRelease(v, active), key = `${platform}-${v.id}`, done = downloaded === key
                       return (
                         <button key={v.id} type="button" onClick={() => download(v, rel, key)} className={joinClasses('dl-btn', done && 'dl-btn--done', !done && rec?.id === v.id && 'dl-btn--rec')}>
-                          <span className="dl-left"><span aria-hidden="true">{done ? '✓' : '↓'}</span><span>{downloadNameLabel(platform, v)} <span className="dl-ext">{extLabel(v, rel)}</span>{rel?.notarized ? <span className="dl-ext"> · 已公证</span> : null}</span></span>
+                          <span className="dl-left"><span aria-hidden="true">{done ? '✓' : '↓'}</span><span>{downloadNameLabel(platform, v)} <span className="dl-ext">{[extLabel(v, rel), releaseLabel(rel)].filter(Boolean).join(' · ')}</span>{rel?.notarized ? <span className="dl-ext"> · 已公证</span> : null}</span></span>
                           <span className="dl-size">{done ? '已开始下载' : releaseSize(rel)}</span>
                         </button>
                       )
@@ -126,7 +125,7 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
               <MobileCard
                 title="iOS" badge={client.ipad && iosRel ? '推荐' : undefined} danger={isProfileExpired(iosRel?.provisioning_profile)}
                 sizeText={isProfileExpired(iosRel?.provisioning_profile) ? '签名已过期' : releaseSize(iosRel)}
-                req={requirementsLabel('ios', iosVariant.min_os, iosRel?.min_os, iosRel?.provisioning_profile)} qr={iosQr} qrAlt="iOS 扫码安装二维码"
+                req={[requirementsLabel('ios', iosVariant.min_os, iosRel?.min_os, iosRel?.provisioning_profile), releaseLabel(iosRel)].filter(Boolean).join(' · ')} qr={iosQr} qrAlt="iOS 扫码安装二维码"
                 action={client.ipad && iosRel ? <a className="mob-pill mob-pill--rec" href={iosUrl} onClick={() => track(iosVariant, iosRel, iosUrl)}>安装</a> : (
                   <button type="button" className={joinClasses('mob-pill', copiedKey === 'ios' && 'mob-pill--done')} disabled={!iosRel || isProfileExpired(iosRel.provisioning_profile)} onClick={async () => { if (iosUrl && (await copyText(iosUrl))) { setCopiedKey('ios'); track(iosVariant, iosRel, iosUrl) } }}>
                     <span>{copiedKey === 'ios' ? '已复制链接' : '复制链接'}</span>
@@ -137,7 +136,7 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
             {androidVariant ? (
               <MobileCard
                 title="Android" sizeText={releaseSize(androidRel)} qr={androidQr} qrAlt="Android 扫码安装二维码"
-                req={[requirementsLabel('android', androidVariant.min_os, androidRel?.min_os, undefined, androidVariant.arch), active?.version && androidRel && androidRel.version !== active.version ? `当前 ${androidRel.version}` : ''].filter(Boolean).join(' · ')}
+                req={[requirementsLabel('android', androidVariant.min_os, androidRel?.min_os, undefined, androidVariant.arch), releaseLabel(androidRel)].filter(Boolean).join(' · ')}
                 action={<button type="button" className={joinClasses('mob-pill', downloaded === 'android' && 'mob-pill--done')} onClick={() => download(androidVariant, androidRel, 'android')}><span aria-hidden="true">{downloaded === 'android' ? '✓' : '↓'}</span><span>{downloaded === 'android' ? '已开始下载' : '下载 .apk'}</span></button>}
               />
             ) : null}

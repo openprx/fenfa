@@ -7,7 +7,7 @@ import { copyText, postEvent, triggerDownload } from '../lib/api'
 import { archLabel, type ClientInfo } from '../lib/platform'
 import {
   changelogLines, cleanMinOS, extLabel, firstLine, formatDate, formatReleaseTime,
-  isProfileExpired, joinClasses, platformLabel, releaseMeta, releaseSize,
+  isProfileExpired, joinClasses, platformLabel, releaseLabel, releaseMeta, releaseSize,
 } from '../lib/format'
 import type { ProductPayload, ReleaseItem, SheetKind, VariantItem } from '../types'
 
@@ -201,7 +201,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
                 <button key={other.id} type="button" className="sheet-row" onClick={() => { setSheet(''); if (!cur) navigate({ platform: other.platform, r: rel?.id || null }) }}>
                   <span>
                     <span className="sheet-row-title">{platformLabel(other.platform)}</span>
-                    <span className="sheet-row-sub">{[rel?.version || '', archLabel(other.arch), extLabel(other, rel), releaseSize(rel)].filter(Boolean).join(' · ')}</span>
+                    <span className="sheet-row-sub">{[releaseLabel(rel), archLabel(other.arch), extLabel(other, rel), releaseSize(rel)].filter(Boolean).join(' · ')}</span>
                   </span>
                   <span className={cur ? 'sheet-tag sheet-tag--current' : 'sheet-tag'}>{cur ? '当前' : '›'}</span>
                 </button>
