@@ -43,5 +43,5 @@ export interface ProductWebhook { configured: boolean; kind?: WebhookKind; host?
 export interface WhoAmI { scope: 'admin' | 'member' | 'upload'; scopes: string[]; token_id?: string; name?: string; product_ids?: string[] }
 export interface AccessToken {
   id: string; name: string; token_prefix: string; product_ids: string[]; products: Array<{ id: string; slug: string; name: string }>
-  created_at: string; updated_at: string; token?: string
+  copyable: boolean; created_at: string; updated_at: string; token?: string
 }

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -8,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
 )
@@ -68,8 +70,23 @@ func accessTokenPayload(t store.AccessToken, products []store.Product) gin.H {
 	}
 	return gin.H{
 		"id": t.ID, "name": t.Name, "token_prefix": t.TokenPrefix, "product_ids": ids, "products": items,
-		"created_at": t.CreatedAt, "updated_at": t.UpdatedAt,
+		"copyable": len(t.TokenCiphertext) > 0, "created_at": t.CreatedAt, "updated_at": t.UpdatedAt,
 	}
+}
+
+// accessTokenScope binds a stored token ciphertext to its token ID.
+const accessTokenScope = "access-token"
+
+// setTokenSecret sets the hash and prefix for secret and, when key is set,
+// its encrypted copy. Without a key the token can only be copied once.
+func setTokenSecret(t *store.AccessToken, key []byte, secret string) error {
+	t.TokenHash, t.TokenPrefix, t.TokenCiphertext = middleware.HashToken(secret), secret[:12], nil
+	if len(key) == 0 {
+		return nil
+	}
+	sealed, err := sealSigningSecret(key, accessTokenScope, t.ID, []byte(secret))
+	t.TokenCiphertext = sealed
+	return err
 }
 
 func tokenProducts(db *gorm.DB, tokenIDs []string) (map[string][]store.Product, error) {
@@ -156,8 +173,9 @@ func AdminListAccessTokens(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// AdminCreateAccessToken returns the plaintext token once; only its hash is stored.
-func AdminCreateAccessToken(db *gorm.DB) gin.HandlerFunc {
+// AdminCreateAccessToken returns the plaintext token; AdminGetAccessTokenSecret
+// returns it again later when FENFA_SECRET_KEY is set.
+func AdminCreateAccessToken(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var input accessTokenInput
 		if err := c.ShouldBindJSON(&input); err != nil {
@@ -179,7 +197,11 @@ func AdminCreateAccessToken(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		secret := middleware.PersonalTokenPrefix + randHexN(24)
-		t := store.AccessToken{ID: "tok_" + randHexN(8), Name: name, TokenHash: middleware.HashToken(secret), TokenPrefix: secret[:12]}
+		t := store.AccessToken{ID: "tok_" + randHexN(8), Name: name}
+		if err := setTokenSecret(&t, cfg.Server.SecretKey, secret); err != nil {
+			errJSON(c, http.StatusInternalServerError, "INTERNAL", "could not store the token")
+			return
+		}
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Create(&t).Error; err != nil {
 				return err
@@ -250,9 +272,9 @@ func AdminUpdateAccessToken(db *gorm.DB) gin.HandlerFunc {
 }
 
 // AdminRotateAccessToken replaces a token's secret and returns the new
-// plaintext once. The old secret stops working at once; the token ID, name,
-// and product grants stay.
-func AdminRotateAccessToken(db *gorm.DB) gin.HandlerFunc {
+// plaintext. The old secret stops working at once; the token ID, name, and
+// product grants stay.
+func AdminRotateAccessToken(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var t store.AccessToken
 		if err := db.Where("id = ?", c.Param("tokenID")).First(&t).Error; err != nil {
@@ -264,8 +286,11 @@ func AdminRotateAccessToken(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		secret := middleware.PersonalTokenPrefix + randHexN(24)
-		t.TokenHash, t.TokenPrefix = middleware.HashToken(secret), secret[:12]
-		if err := db.Model(&t).Updates(map[string]any{"token_hash": t.TokenHash, "token_prefix": t.TokenPrefix}).Error; err != nil {
+		if err := setTokenSecret(&t, cfg.Server.SecretKey, secret); err != nil {
+			errJSON(c, http.StatusInternalServerError, "INTERNAL", "could not store the token")
+			return
+		}
+		if err := db.Model(&t).Updates(map[string]any{"token_hash": t.TokenHash, "token_prefix": t.TokenPrefix, "token_ciphertext": t.TokenCiphertext}).Error; err != nil {
 			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
 			return
 		}
@@ -277,6 +302,36 @@ func AdminRotateAccessToken(db *gorm.DB) gin.HandlerFunc {
 		item := accessTokenPayload(t, granted[t.ID])
 		item["token"] = secret
 		okJSON(c, http.StatusOK, gin.H{"token": item})
+	}
+}
+
+// AdminGetAccessTokenSecret returns a token's plaintext for an admin to copy.
+// Tokens created or rotated without FENFA_SECRET_KEY were never stored.
+func AdminGetAccessTokenSecret(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var t store.AccessToken
+		if err := db.Where("id = ?", c.Param("tokenID")).First(&t).Error; err != nil {
+			if isMissingRecord(err) {
+				errJSON(c, http.StatusNotFound, "NOT_FOUND", "token not found")
+			} else {
+				errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			}
+			return
+		}
+		if len(t.TokenCiphertext) == 0 {
+			errJSON(c, http.StatusConflict, "TOKEN_NOT_STORED", "this token was not stored; rotate it to get one that can be copied again")
+			return
+		}
+		secret, err := openSigningSecret(cfg.Server.SecretKey, store.SigningSecret{Scope: accessTokenScope, Name: t.ID, Ciphertext: t.TokenCiphertext})
+		if errors.Is(err, errNoSecretKey) {
+			errJSON(c, http.StatusConflict, "SECRET_KEY_MISSING", err.Error())
+			return
+		}
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "INTERNAL", "token could not be decrypted; check FENFA_SECRET_KEY")
+			return
+		}
+		okJSON(c, http.StatusOK, gin.H{"token": string(secret)})
 	}
 }
 

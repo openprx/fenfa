@@ -50,7 +50,15 @@ func (a *App) runTokenRotate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.emit(t, "Rotated token %s for %s; the old token no longer works.\n\n  %s\n\nCopy it now: it is shown only once.\n", t.ID, t.Name, t.Token)
+	return a.emit(t, "Rotated token %s for %s; the old token no longer works.\n\n  %s\n\n%s\n", t.ID, t.Name, t.Token, tokenCopyHint(*t))
+}
+
+// tokenCopyHint says whether the plaintext can be copied again later.
+func tokenCopyHint(t client.AccessToken) string {
+	if t.Copyable {
+		return "Admins can copy it again from the admin console's Tokens page."
+	}
+	return "Copy it now: it is shown only once."
 }
 
 func tokenProductNames(t client.AccessToken) string {
@@ -131,6 +139,6 @@ func (a *App) runTokenSave(ctx context.Context, args []string, create bool) erro
 	if err != nil {
 		return err
 	}
-	return a.emit(t, "Created token %s for %s (products=%s)\n\n  %s\n\nCopy it now: it is shown only once. The holder signs in with `fenfa auth login --token-stdin`.\n",
-		t.ID, t.Name, tokenProductNames(*t), t.Token)
+	return a.emit(t, "Created token %s for %s (products=%s)\n\n  %s\n\n%s The holder signs in with `fenfa auth login --token-stdin`.\n",
+		t.ID, t.Name, tokenProductNames(*t), t.Token, tokenCopyHint(*t))
 }

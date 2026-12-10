@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Field, Modal, useFeedback } from '../components/Feedback'
-import { copyText, createToken, deleteToken, listTokens, rotateToken, updateToken } from '../lib/api'
+import { copyText, createToken, deleteToken, getTokenSecret, listTokens, rotateToken, updateToken } from '../lib/api'
 import { formatDateTime } from '../lib/format'
 import type { AccessToken, ProductSummary } from '../types'
 
@@ -12,7 +12,7 @@ export function TokensPage({ products }: { products: ProductSummary[] }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [editing, setEditing] = useState<Editing | null>(null)
-  const [shown, setShown] = useState<{ token: AccessToken; rotated: boolean } | null>(null)
+  const [shown, setShown] = useState<{ token: AccessToken; kind: 'created' | 'rotated' | 'stored' } | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true); setError('')
@@ -27,10 +27,19 @@ export function TokensPage({ products }: { products: ProductSummary[] }) {
     catch (e) { notify(e instanceof Error ? e.message : '吊销失败', 'danger') }
   }
 
+  // Safari may refuse to copy after the request returns; the dialog then lets the admin copy by hand.
+  async function copyStored(t: AccessToken) {
+    try {
+      const secret = await getTokenSecret(t.id)
+      if (await copyText(secret)) notify(`已复制${t.name}的 Token`, 'success')
+      else setShown({ token: { ...t, token: secret }, kind: 'stored' })
+    } catch (e) { notify(e instanceof Error ? e.message : '复制失败', 'danger') }
+  }
+
   async function rotate(t: AccessToken) {
     const ok = await confirm({ title: `轮转「${t.name}」的 Token？`, message: '会生成一个新 Token，旧 Token 立即失效：用它登录的 CLI、MCP、CI 和管理后台会马上被拒绝，需要换成新 Token。使用人和产品权限不变。', confirmText: '轮转', danger: true })
     if (!ok) return
-    try { const res = await rotateToken(t.id); setTokens((cur) => cur.map((x) => (x.id === t.id ? res.token : x))); setShown({ token: res.token, rotated: true }) }
+    try { const res = await rotateToken(t.id); setTokens((cur) => cur.map((x) => (x.id === t.id ? res.token : x))); setShown({ token: res.token, kind: 'rotated' }) }
     catch (e) { notify(e instanceof Error ? e.message : '轮转失败', 'danger') }
   }
 
@@ -54,6 +63,7 @@ export function TokensPage({ products }: { products: ProductSummary[] }) {
                   : <span className="chip chip--none">暂无产品（可新建自己的产品）</span>}
               </div>
               <div className="row-actions">
+                {t.copyable ? <button type="button" className="text-btn" onClick={() => void copyStored(t)}>复制</button> : null}
                 <button type="button" className="text-btn" onClick={() => setEditing({ mode: 'edit', token: t })}>编辑</button>
                 <button type="button" className="text-btn" onClick={() => void rotate(t)}>轮转</button>
                 <button type="button" className="text-btn text-btn--danger" onClick={() => void revoke(t)}>吊销</button>
@@ -66,11 +76,11 @@ export function TokensPage({ products }: { products: ProductSummary[] }) {
         <TokenForm editing={editing} products={products} onClose={() => setEditing(null)} onSaved={(t, isNew) => {
           setEditing(null)
           setTokens((cur) => (isNew ? [...cur, t] : cur.map((x) => (x.id === t.id ? t : x))))
-          if (isNew) setShown({ token: t, rotated: false })
+          if (isNew) setShown({ token: t, kind: 'created' })
           else notify('已保存', 'success')
         }} />
       ) : null}
-      {shown ? <SecretModal token={shown.token} rotated={shown.rotated} onClose={() => setShown(null)} /> : null}
+      {shown ? <SecretModal token={shown.token} kind={shown.kind} onClose={() => setShown(null)} /> : null}
     </>
   )
 }
@@ -128,12 +138,17 @@ function TokenForm({ editing, products, onClose, onSaved }: {
   )
 }
 
-function SecretModal({ token, rotated, onClose }: { token: AccessToken; rotated: boolean; onClose: () => void }) {
+function SecretModal({ token, kind, onClose }: { token: AccessToken; kind: 'created' | 'rotated' | 'stored'; onClose: () => void }) {
   const { notify } = useFeedback()
   const secret = token.token || ''
+  const title = kind === 'rotated' ? 'Token 已轮转' : kind === 'created' ? 'Token 已创建' : `${token.name}的 Token`
   return (
-    <Modal title={rotated ? 'Token 已轮转' : 'Token 已创建'} onClose={onClose}>
-      <p className="warn-line">请现在复制并交给{token.name}。{rotated ? '旧 Token 已失效。' : ''}关闭后无法再次查看，丢失可以再次轮转。</p>
+    <Modal title={title} onClose={onClose}>
+      <p className="warn-line">
+        {kind === 'stored' ? '复制后交给' + token.name + '。' : '请复制并交给' + token.name + '。'}
+        {kind === 'rotated' ? '旧 Token 已失效。' : ''}
+        {token.copyable ? '之后也可以在列表里随时再复制。' : '关闭后无法再次查看，丢失可以再次轮转。'}
+      </p>
       <div className="secret-box">
         <code>{secret}</code>
         <button type="button" className="copy-btn" onClick={async () => { const ok = await copyText(secret); notify(ok ? '已复制' : '复制失败，请手动选择', ok ? 'success' : 'danger') }}>复制</button>

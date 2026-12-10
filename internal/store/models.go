@@ -70,15 +70,17 @@ type AuthToken struct {
 	RevokedAt *time.Time `json:"revoked_at"`
 }
 
-// AccessToken is a personal credential bound to one person. Only the SHA-256
-// hash of the token is stored; the plaintext is shown once at creation.
+// AccessToken is a personal credential bound to one person. Authentication
+// uses the SHA-256 hash. With FENFA_SECRET_KEY set, the plaintext is also kept
+// encrypted so admins can copy it again later.
 type AccessToken struct {
-	ID          string    `gorm:"primaryKey;size:64" json:"id"`
-	Name        string    `gorm:"size:128" json:"name"`
-	TokenHash   string    `gorm:"uniqueIndex;size:64" json:"-"`
-	TokenPrefix string    `gorm:"size:16" json:"token_prefix"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              string    `gorm:"primaryKey;size:64" json:"id"`
+	Name            string    `gorm:"size:128" json:"name"`
+	TokenHash       string    `gorm:"uniqueIndex;size:64" json:"-"`
+	TokenPrefix     string    `gorm:"size:16" json:"token_prefix"`
+	TokenCiphertext []byte    `json:"-"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // AccessTokenProduct grants an AccessToken full control of one product.

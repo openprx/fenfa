@@ -31,6 +31,7 @@ type AccessToken struct {
 	Name        string   `json:"name"`
 	TokenPrefix string   `json:"token_prefix"`
 	Token       string   `json:"token,omitempty"`
+	Copyable    bool     `json:"copyable"`
 	ProductIDs  []string `json:"product_ids"`
 	Products    []struct {
 		ID   string `json:"id"`

@@ -132,6 +132,7 @@ export const listTokens = async (): Promise<AccessToken[]> => (await api<{ items
 export const createToken = (input: { name: string; product_ids: string[] }) => jsonReq<{ token: AccessToken }>('/admin/api/tokens', 'POST', input)
 export const updateToken = (id: string, input: { name?: string; product_ids?: string[] }) => jsonReq<{ token: AccessToken }>(`/admin/api/tokens/${enc(id)}`, 'PUT', input)
 export const rotateToken = (id: string) => jsonReq<{ token: AccessToken }>(`/admin/api/tokens/${enc(id)}/rotate`, 'POST')
+export const getTokenSecret = async (id: string): Promise<string> => (await api<{ token: string }>(`/admin/api/tokens/${enc(id)}/secret`)).token
 export const deleteToken = (id: string) => jsonReq<void>(`/admin/api/tokens/${enc(id)}`, 'DELETE')
 
 export const getSettings = () => api<SystemSettings>('/admin/api/settings')
