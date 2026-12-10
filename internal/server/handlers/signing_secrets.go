@@ -215,8 +215,9 @@ func AdminDeleteVariantSigning(db *gorm.DB) gin.HandlerFunc {
 }
 
 // AdminListSigningSecrets lists names and update times only; secret contents
-// are never returned by any endpoint.
-func AdminListSigningSecrets(db *gorm.DB) gin.HandlerFunc {
+// are never returned by any endpoint. secret_key_configured tells the console
+// whether new secrets can be stored.
+func AdminListSigningSecrets(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var rows []store.SigningSecret
 		q := db.Select("scope, name, updated_at").Order("scope, name")
@@ -227,7 +228,7 @@ func AdminListSigningSecrets(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
 			return
 		}
-		okJSON(c, http.StatusOK, gin.H{"items": rows})
+		okJSON(c, http.StatusOK, gin.H{"items": rows, "secret_key_configured": len(cfg.Server.SecretKey) > 0})
 	}
 }
 

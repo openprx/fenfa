@@ -2,21 +2,24 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { Field, Modal, useFeedback } from '../components/Feedback'
 import {
   downloadWithToken, getAppleStatus, getSettings, listEvents, listIOSDevices, listIOSVariants, listVariants,
-  registerDevicesBatch, registerDeviceToApple, renameIOSDevice, translateApiMessage, updateSettings, type AppleStatus,
+  registerDevicesBatch, registerDeviceToApple, renameIOSDevice, runBackup, translateApiMessage, updateSettings, type AppleStatus,
 } from '../lib/api'
 import { eventTypeLabel, formatDateTime, formatShortDate, joinClasses, platformLabel } from '../lib/format'
 import { navigate } from '../lib/router'
-import type { EventItem, IOSDevice, IOSVariantOption, VariantOption } from '../types'
+import { SigningPanel } from './Signing'
+import type { EventItem, IOSDevice, IOSVariantOption, SystemSettings, VariantOption } from '../types'
 
-export type DeviceSettingsView = 'devices' | 'records' | 'settings'
-const VIEWS: [DeviceSettingsView, string][] = [['devices', 'iOS 设备'], ['records', '分发记录'], ['settings', '系统设置']]
+export type DeviceSettingsView = 'devices' | 'records' | 'settings' | 'signing'
+const VIEWS: [DeviceSettingsView, string][] = [['devices', 'iOS 设备'], ['records', '分发记录'], ['settings', '系统设置'], ['signing', '签名']]
 const EVENT_TYPES = ['visit', 'click', 'download', 'install', 'bind', 'upload']
 const STAT_META = [['visit', '访问'], ['click', '点击'], ['download', '下载'], ['upload', '上传']] as const
 const EMPTY_SETTINGS = {
   organization: '', primaryDomain: '', downloadDomain: '', uploadDomain: '', storageType: 'local' as 'local' | 's3',
   s3Endpoint: '', s3Bucket: '', s3AccessKey: '', s3SecretKey: '', s3PublicURL: '',
   appleKeyID: '', appleIssuerID: '', appleTeamID: '', applePrivateKey: '',
+  backupEnabled: false, backupHours: '24', backupKeep: '7',
 }
+type BackupStatus = Pick<SystemSettings, 'last_backup_at' | 'last_backup_key' | 'last_backup_error'>
 
 export function DeviceSettingsPage({ view }: { view: DeviceSettingsView }) {
   return (
@@ -27,7 +30,7 @@ export function DeviceSettingsPage({ view }: { view: DeviceSettingsView }) {
           {VIEWS.map(([k, label]) => <button key={k} type="button" role="tab" className={joinClasses('seg-btn', view === k && 'seg-btn--on')} onClick={() => navigate(`/${k}`)}>{label}</button>)}
         </div>
       </div>
-      {view === 'devices' ? <DevicesPanel /> : view === 'records' ? <RecordsPanel /> : <SettingsPanel />}
+      {view === 'devices' ? <DevicesPanel /> : view === 'records' ? <RecordsPanel /> : view === 'signing' ? <SigningPanel /> : <SettingsPanel />}
     </>
   )
 }
@@ -220,7 +223,10 @@ function SettingsPanel() {
   const [saveMessage, setSaveMessage] = useState('')
   const [appleStatus, setAppleStatus] = useState<AppleStatus | null>(null)
   const [testingApple, setTestingApple] = useState(false)
+  const [backup, setBackup] = useState<BackupStatus>({})
+  const [backingUp, setBackingUp] = useState(false)
   const set = <K extends keyof typeof EMPTY_SETTINGS>(k: K, v: (typeof EMPTY_SETTINGS)[K]) => setF((c) => ({ ...c, [k]: v }))
+  const pickBackup = (s: SystemSettings) => setBackup({ last_backup_at: s.last_backup_at, last_backup_key: s.last_backup_key, last_backup_error: s.last_backup_error })
 
   useEffect(() => {
     getSettings().then((s) => {
@@ -228,19 +234,25 @@ function SettingsPanel() {
         ...EMPTY_SETTINGS, organization: s.organization || '', primaryDomain: s.primary_domain || '', downloadDomain: s.secondary_domains?.[0] || '',
         uploadDomain: s.upload_domain || '', storageType: s.storage_type === 's3' ? 's3' : 'local', s3Endpoint: s.s3_endpoint || '',
         s3Bucket: s.s3_bucket || '', s3PublicURL: s.s3_public_url || '', appleKeyID: s.apple_key_id || '', appleIssuerID: s.apple_issuer_id || '', appleTeamID: s.apple_team_id || '',
+        backupEnabled: s.backup_enabled, backupHours: String(s.backup_interval_hours), backupKeep: String(s.backup_keep),
       })
       setFlags({ s3Configured: s.s3_configured, s3AccessKeySet: s.s3_access_key_set, applePrivateKeySet: s.apple_private_key_set })
+      pickBackup(s)
     }).catch((e: unknown) => setError(e instanceof Error ? e.message : '加载设置失败')).finally(() => setLoading(false))
   }, [])
 
   async function save(e: FormEvent) {
     e.preventDefault()
     if (!f.organization.trim() || !f.primaryDomain.trim()) { setError('组织名称与主域名不能为空'); return }
+    const hours = Number(f.backupHours), keep = Number(f.backupKeep)
+    if (!Number.isInteger(hours) || hours < 1 || hours > 168) { setError('备份间隔须为 1 至 168 小时'); return }
+    if (!Number.isInteger(keep) || keep < 1 || keep > 365) { setError('保留份数须为 1 至 365'); return }
     setSaving(true); setError(''); setSaveMessage('')
     const payload: Record<string, unknown> = {
       organization: f.organization.trim(), primary_domain: f.primaryDomain.trim(),
       secondary_domains: f.downloadDomain.trim() ? [f.downloadDomain.trim()] : [],
       storage_type: f.storageType, upload_domain: f.uploadDomain.trim(), s3_endpoint: f.s3Endpoint.trim(), s3_bucket: f.s3Bucket.trim(), s3_public_url: f.s3PublicURL.trim(),
+      backup_enabled: f.backupEnabled, backup_interval_hours: hours, backup_keep: keep,
     }
     for (const [k, w] of [['s3AccessKey', 's3_access_key'], ['s3SecretKey', 's3_secret_key'], ['appleKeyID', 'apple_key_id'], ['appleIssuerID', 'apple_issuer_id'], ['appleTeamID', 'apple_team_id'], ['applePrivateKey', 'apple_private_key']] as const) {
       const v = String(f[k]).trim(); if (v) payload[w] = v
@@ -256,6 +268,12 @@ function SettingsPanel() {
     setTestingApple(true); setAppleStatus(null)
     try { const s = await getAppleStatus(); setAppleStatus({ ...s, message: s.connected ? 'Apple API 已连通' : translateApiMessage(s.message) }) }
     catch (e) { setAppleStatus({ configured: false, connected: false, message: e instanceof Error ? e.message : '连接测试失败' }) } finally { setTestingApple(false) }
+  }
+  async function backupNow() {
+    setBackingUp(true)
+    try { const r = await runBackup(); notify(`备份已上传：${r.key}`, 'success') }
+    catch (e) { notify(e instanceof Error ? e.message : '备份失败', 'danger') }
+    finally { setBackingUp(false); getSettings().then(pickBackup).catch(() => undefined) }
   }
 
   if (loading) return <p className="empty-line">正在加载设置…</p>
@@ -295,6 +313,21 @@ function SettingsPanel() {
           <div className="settings-actions">
             <span className={joinClasses('notice-line', appleStatus && !appleStatus.connected && 'notice-line--danger')}>{appleStatus ? appleStatus.message : flags.applePrivateKeySet ? '凭据已配置，可测试连接' : '尚未配置凭据'}</span>
             <button type="button" className="btn btn--soft" onClick={testApple} disabled={testingApple}>{testingApple ? '正在测试…' : '测试连接'}</button>
+          </div>
+        </section>
+        <section className="settings-sec settings-sec--wide">
+          <h2 className="sec-title">定时备份</h2>
+          <label className="check-line"><input type="checkbox" checked={f.backupEnabled} onChange={(e) => set('backupEnabled', e.target.checked)} /><span>启用定时备份到 S3 / R2</span></label>
+          <div className="field-row">
+            <Field label="间隔（小时）"><input className="input" type="number" min={1} max={168} value={f.backupHours} onChange={(e) => set('backupHours', e.target.value)} /></Field>
+            <Field label="保留份数"><input className="input" type="number" min={1} max={365} value={f.backupKeep} onChange={(e) => set('backupKeep', e.target.value)} /></Field>
+          </div>
+          <p className="hint-line">备份数据库（产品、版本记录、设备、设置和加密的签名材料），不含本地存储的安装包文件。使用上方的 S3 / R2 凭据，即使存储类型为 Local 也需要填写。恢复签名材料需要相同的 FENFA_SECRET_KEY。备份里含 S3 密钥和 Apple 私钥，存储桶请勿公开。</p>
+          <div className="settings-actions">
+            <span className={joinClasses('notice-line', backup.last_backup_error && 'notice-line--danger')}>
+              {backup.last_backup_error ? `上次备份失败：${backup.last_backup_error}` : backup.last_backup_at ? `上次备份 ${formatDateTime(backup.last_backup_at)} · ${backup.last_backup_key}` : '尚未备份'}
+            </span>
+            <button type="button" className="btn btn--soft" onClick={backupNow} disabled={backingUp || !flags.s3Configured}>{backingUp ? '正在备份…' : '立即备份'}</button>
           </div>
         </section>
       </div>

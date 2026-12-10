@@ -81,6 +81,7 @@ func main() {
 	g.StaticFS("/static/admin", http.FS(web.Admin()))
 	server.RegisterRoutes(g, db, cfg)
 	go handlers.RunWebhookNotifier(db, cfg)
+	go handlers.RunBackupScheduler(db)
 
 	if cfg.Server.Port == "" {
 		cfg.Server.Port = "8000"

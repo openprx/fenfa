@@ -18,3 +18,4 @@ export interface VariantItem {
 export interface ProductInfo { id: string; slug?: string; name: string; description?: string; icon_url?: string; published?: boolean }
 export interface ProductPayload { product: ProductInfo; variants: VariantItem[] }
 export interface UdidStatus { bound: boolean; eligibility: 'eligible' | 'unavailable' | 'unknown' }
+export type AccessMode = 'public' | 'password' | 'link'

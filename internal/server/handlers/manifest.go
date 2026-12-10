@@ -42,7 +42,7 @@ func computeManifestMeta(db *gorm.DB, releaseID string) cachedManifest {
 	ctx, err := loadReleaseVariantContext(db, rel)
 	if err != nil {
 		var app store.App
-		if rel.AppID == "" || db.Where("id = ?", rel.AppID).First(&app).Error != nil || !app.Published {
+		if rel.AppID == "" || db.Where("id = ?", rel.AppID).First(&app).Error != nil || !app.Published || legacyAppLocked(db, app.ID) {
 			return cachedManifest{status: http.StatusNotFound, errMsg: "app not found"}
 		}
 		ctx = releaseVariantContext{Variant: store.Variant{Platform: app.Platform, Identifier: app.BundleID, Published: true}, Product: store.Product{Name: app.Name, Published: true}}
@@ -64,7 +64,8 @@ func computeManifestMeta(db *gorm.DB, releaseID string) cachedManifest {
 			bundleID = pp.BundleID
 		}
 	}
-	return cachedManifest{status: http.StatusOK, relID: rel.ID, bundleID: bundleID, version: ver, title: ctx.Product.Name}
+	return cachedManifest{status: http.StatusOK, relID: rel.ID, bundleID: bundleID, version: ver, title: ctx.Product.Name,
+		productID: ctx.Product.ID, locked: !isPublicProduct(ctx.Product)}
 }
 
 func IOSManifest(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
@@ -79,6 +80,31 @@ func IOSManifest(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		dl := resolvePublicDomains(c, db, cfg).DownloadBase + "/d/" + cm.relID
+		if cm.locked {
+			// iOS fetches the IPA without cookies: sign its URL for this visitor.
+			var p store.Product
+			if err := db.Where("id = ?", cm.productID).First(&p).Error; err != nil {
+				c.String(http.StatusNotFound, "not found")
+				return
+			}
+			allowed, grant, err := productAccess(c, db, p)
+			if err != nil {
+				c.String(http.StatusInternalServerError, "could not check access")
+				return
+			}
+			if !allowed {
+				c.String(http.StatusForbidden, "Open the install page to install this app")
+				return
+			}
+			a, err := fileGrantParam(db, grant)
+			if err != nil {
+				c.String(http.StatusInternalServerError, "could not sign the download")
+				return
+			}
+			c.Header("Cache-Control", "no-store")
+			c.Data(http.StatusOK, "application/xml", []byte(plistTemplate(withGrantParam(dl, a), cm.bundleID, cm.version, cm.title)))
+			return
+		}
 		xKey := "mxml:" + cm.relID + "\x00" + dl
 		xmlBytes, gen, ok := cacheGet[[]byte](db, xKey)
 		if ok {

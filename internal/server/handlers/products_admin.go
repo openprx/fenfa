@@ -40,6 +40,10 @@ type adminProductInput struct {
 	Slug        string  `json:"slug"`
 	Description *string `json:"description"`
 	Published   *bool   `json:"published"`
+	AccessMode  *string `json:"access_mode"`
+	Password    *string `json:"password"`
+	// RetainReleases keeps the newest N releases per variant; 0 keeps all.
+	RetainReleases *int `json:"retain_releases"`
 }
 
 func isValidPlatform(p string) bool {
@@ -83,7 +87,9 @@ func createAdminProduct(db *gorm.DB, input adminProductInput, published bool, ow
 func adminProductPayload(p store.Product) gin.H {
 	return gin.H{
 		"id": p.ID, "slug": p.Slug, "name": p.Name, "description": p.Description,
-		"icon_url": productIconURL(p, ""), "published": p.Published, "created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
+		"icon_url": productIconURL(p, ""), "published": p.Published, "retain_releases": p.RetainReleases,
+		"created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
+		"access_mode": productAccessMode(p), "password_set": p.PasswordHash != "",
 	}
 }
 
@@ -262,9 +268,12 @@ func AdminGetProduct(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		items := make([]gin.H, 0, len(variants))
+		var usedBytes, releaseCount int64
 		for _, v := range variants {
 			rels := make([]gin.H, 0, len(releaseMap[v.ID]))
 			for _, r := range releaseMap[v.ID] {
+				usedBytes += r.SizeBytes
+				releaseCount++
 				item := adminReleaseItem(r)
 				if pr, ok := profileMap[r.ID]; ok {
 					item["provisioning_profile"] = formatProvisioningProfile(pr)
@@ -276,7 +285,7 @@ func AdminGetProduct(db *gorm.DB) gin.HandlerFunc {
 			vp["releases"] = rels
 			items = append(items, vp)
 		}
-		okJSON(c, http.StatusOK, gin.H{"product": adminProductPayload(p), "variants": items})
+		okJSON(c, http.StatusOK, gin.H{"product": adminProductPayload(p), "variants": items, "usage": gin.H{"size_bytes": usedBytes, "release_count": releaseCount}})
 	}
 }
 
@@ -360,6 +369,12 @@ func updateProductFields(db *gorm.DB, p *store.Product, input adminProductInput)
 	if input.Published != nil {
 		updates["published"] = *input.Published
 	}
+	if input.RetainReleases != nil {
+		if *input.RetainReleases < 0 || *input.RetainReleases > maxRetainReleases {
+			return inputError("retain_releases must be between 0 and 1000")
+		}
+		updates["retain_releases"] = *input.RetainReleases
+	}
 	if input.Slug != "" {
 		slug := adminSlugify(input.Slug)
 		if slug == "" {
@@ -370,6 +385,11 @@ func updateProductFields(db *gorm.DB, p *store.Product, input adminProductInput)
 			return inputError("slug already exists")
 		}
 		updates["slug"] = slug
+	}
+	if input.AccessMode != nil || input.Password != nil {
+		if err := applyAccessInput(*p, input.AccessMode, input.Password, updates); err != nil {
+			return err
+		}
 	}
 	return updateAdminProduct(db, p, updates)
 }
@@ -578,6 +598,9 @@ func deleteProductCascade(db *gorm.DB, p store.Product) error {
 		if err := tx.Where("product_id = ?", p.ID).Delete(&store.ProductWebhook{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("product_id = ?", p.ID).Delete(&store.ShareLink{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&p).Error
 	}); err != nil {
 		return err
@@ -616,6 +639,30 @@ func deleteReleaseCascade(db *gorm.DB, r store.Release) error {
 		return err
 	}
 	deleteReleaseFiles(db, []store.Release{r})
+	return nil
+}
+
+const maxRetainReleases = 1000
+
+// pruneVariantReleases deletes a variant's releases beyond the newest keep, in
+// install-page order (build, then upload time). keepID, the release just
+// uploaded, always stays and counts toward keep.
+func pruneVariantReleases(db *gorm.DB, variantID, keepID string, keep int) error {
+	if keep <= 0 {
+		return nil
+	}
+	var releases []store.Release
+	if err := db.Where("variant_id = ? AND id <> ?", variantID, keepID).Order("build desc, created_at desc").Find(&releases).Error; err != nil {
+		return err
+	}
+	if len(releases) < keep {
+		return nil
+	}
+	for _, r := range releases[keep-1:] {
+		if err := deleteReleaseCascade(db, r); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -3,7 +3,7 @@ import { FeedbackProvider } from './components/Feedback'
 import { AUTH_ERROR_EVENT, clearToken, getToken, listProducts, whoAmI } from './lib/api'
 import { joinClasses } from './lib/format'
 import { parseRoute, useHashRoute } from './lib/router'
-import { DeviceSettingsPage } from './pages/DeviceSettingsPage'
+import { DeviceSettingsPage, type DeviceSettingsView } from './pages/DeviceSettingsPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { LoginPage } from './pages/LoginPage'
 import { TokensPage } from './pages/TokensPage'
@@ -55,7 +55,7 @@ export function App() {
   }
 
   const productsActive = route.name === 'products' || route.name === 'product'
-  const devicesActive = isAdmin && (route.name === 'devices' || route.name === 'records' || route.name === 'settings')
+  const devicesActive = isAdmin && (route.name === 'devices' || route.name === 'records' || route.name === 'settings' || route.name === 'signing')
   const tokensActive = isAdmin && route.name === 'tokens'
 
   return (
@@ -78,11 +78,11 @@ export function App() {
         </header>
         <main className="admin-main">
           {route.name === 'product' ? (
-            <WorkbenchPage productID={route.id} onChanged={() => void reload().catch(() => undefined)} />
+            <WorkbenchPage productID={route.id} isAdmin={isAdmin} onChanged={() => void reload().catch(() => undefined)} />
           ) : tokensActive ? (
             <TokensPage products={products} />
           ) : devicesActive ? (
-            <DeviceSettingsPage view={route.name as 'devices' | 'records' | 'settings'} />
+            <DeviceSettingsPage view={route.name as DeviceSettingsView} />
           ) : (
             <LibraryPage products={products} loading={loading} reload={reload} />
           )}

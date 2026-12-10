@@ -335,6 +335,12 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 			log.Printf("[upload] WARN: failed to write meta.json: %v", err)
 		}
 	}
+	var product store.Product
+	if err := db.Select("retain_releases").Where("id = ?", p.ProductID).First(&product).Error; err != nil {
+		log.Printf("[upload] WARN: retention skipped: %v", err)
+	} else if err := pruneVariantReleases(db, p.VariantID, release.ID, product.RetainReleases); err != nil {
+		log.Printf("[upload] WARN: retention failed for variant %s: %v", p.VariantID, err)
+	}
 
 	domains := resolvePublicDomains(c, db, cfg)
 	key := coalesceFirstNonEmpty(p.ProductSlug, p.ProductID)

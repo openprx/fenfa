@@ -180,11 +180,15 @@ func buildWebhookPayload(db *gorm.DB, cfg *config.Config, event string, p store.
 	}
 	for _, r := range rels {
 		v := variants[r.VariantID]
+		page := fmt.Sprintf("%s/products/%s?r=%s&variant=%s", d.Primary, key, r.ID, r.VariantID)
+		download := d.DownloadBase + "/d/" + r.ID
+		if !isPublicProduct(p) { // Direct downloads need a grant; the install page asks for it.
+			download = page
+		}
 		out.Releases = append(out.Releases, webhookRelease{
 			ID: r.ID, VariantID: r.VariantID, Platform: v.Platform, Arch: v.Arch, Version: r.Version, Build: r.Build,
 			Channel: r.Channel, Changelog: strings.TrimSpace(r.Changelog), SizeBytes: r.SizeBytes, SHA256: r.SHA256, CreatedAt: r.CreatedAt,
-			PageURL:     fmt.Sprintf("%s/products/%s?r=%s&variant=%s", d.Primary, key, r.ID, r.VariantID),
-			DownloadURL: d.DownloadBase + "/d/" + r.ID,
+			PageURL: page, DownloadURL: download,
 		})
 	}
 	return out

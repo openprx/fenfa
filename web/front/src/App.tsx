@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { DesktopPage, mobilePlatformFromQuery } from './components/DesktopPage'
+import { AccessGate } from './components/AccessGate'
 import { MobilePage } from './components/MobilePage'
 import { useClientInfo, useMediaQuery } from './hooks'
-import { fetchProduct } from './lib/api'
+import { AccessRequiredError, fetchProduct, unlockProduct } from './lib/api'
 import { pickVariant, type ClientInfo } from './lib/platform'
 import type { Platform, ProductPayload, VariantItem } from './types'
 
@@ -21,10 +22,14 @@ export function App() {
   const [data, setData] = useState<ProductPayload | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [gate, setGate] = useState<AccessRequiredError | null>(null)
+  const [shareInvalid, setShareInvalid] = useState(false)
+  const [unlocks, setUnlocks] = useState(0)
   const client = useClientInfo()
   const desktopLayout = useMediaQuery('(min-width: 768px)')
   const params = useMemo(() => new URLSearchParams(window.location.search), [])
   const releaseParam = params.get('r') || ''
+  const shareToken = params.get('s') || ''
   const reqPlatform = mobilePlatformFromQuery(params.get('platform'))
   const key = productKeyFromPath()
 
@@ -32,13 +37,24 @@ export function App() {
     if (!key) { setLoading(false); setError('未指定产品'); return }
     const ac = new AbortController()
     setLoading(true); setError('')
-    fetchProduct(key, ac.signal)
-      .then((p) => { setData(p); setLoading(false); document.title = `${p.product.name} · Fenfa` })
-      .catch((e: unknown) => { if (!ac.signal.aborted) { setLoading(false); setError(e instanceof Error ? e.message : '加载失败') } })
+    void (async () => {
+      // A share link is exchanged for an access cookie once, before the first load.
+      if (shareToken && unlocks === 0) {
+        try { await unlockProduct(key, { share: shareToken }) } catch { setShareInvalid(true) }
+      }
+      const p = await fetchProduct(key, ac.signal)
+      setData(p); setGate(null); setLoading(false); document.title = `${p.product.name} · Fenfa`
+    })().catch((e: unknown) => {
+      if (ac.signal.aborted) return
+      setLoading(false)
+      if (e instanceof AccessRequiredError) { setGate(e); document.title = `${e.product.name} · Fenfa` }
+      else setError(e instanceof Error ? e.message : '加载失败')
+    })
     return () => ac.abort()
-  }, [key])
+  }, [key, shareToken, unlocks])
 
   if (loading) return <div className="state-panel"><div className="spinner" aria-hidden="true" /><p>正在打开安装页…</p></div>
+  if (gate) return <AccessGate productKey={key} product={gate.product} mode={gate.mode} shareInvalid={shareInvalid} onUnlocked={() => setUnlocks((n) => n + 1)} />
   if (error || !data) {
     return (
       <div className="state-panel state-panel--error">

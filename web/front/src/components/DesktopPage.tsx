@@ -68,8 +68,11 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
   const androidVariant = pickVariant(variants, 'android', client.arch)
   const iosRel = iosVariant ? selectedRelease(iosVariant, active) : null
   const androidRel = androidVariant ? selectedRelease(androidVariant, active) : null
-  const installPageUrl = `${window.location.origin}/products/${data.product.slug || data.product.id}`
-  const makeLink = (rel: ReleaseItem | null, platform: Platform) => { const p = new URLSearchParams({ platform }); if (rel) p.set('r', rel.id); return `${installPageUrl}?${p.toString()}` }
+  const pageBase = `${window.location.origin}/products/${data.product.slug || data.product.id}`
+  // Keep a share link token so the QR codes and copied link open on other devices too.
+  const shareToken = new URLSearchParams(window.location.search).get('s') || ''
+  const installPageUrl = shareToken ? `${pageBase}?s=${encodeURIComponent(shareToken)}` : pageBase
+  const makeLink = (rel: ReleaseItem | null, platform: Platform) => { const p = new URLSearchParams({ platform }); if (rel) p.set('r', rel.id); if (shareToken) p.set('s', shareToken); return `${pageBase}?${p.toString()}` }
   const iosUrl = iosVariant ? makeLink(iosRel, 'ios') : ''
   const iosQr = useQrCode(iosUrl, 96)
   const androidQr = useQrCode(androidVariant ? makeLink(androidRel, 'android') : '', 96)

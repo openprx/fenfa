@@ -48,6 +48,27 @@ Admins can issue one token per person (`ffp_...`) and assign products to it. The
 
 Admins, and personal tokens for their own products, can attach one webhook to each product under "更新通知" on its admin page: a DingTalk custom bot (action card with a download button per platform, optional "加签" secret; with keyword security use the keyword `新版本`) or a generic JSON endpoint. Uploads are batched: once a product has had no new release for 2 minutes, one message lists every new platform with its version, download or install link, and changelog. Releases on unpublished products or variants are skipped. JSON endpoints receive `{"event":"release.published","product":{id,slug,name,url},"releases":[{id,variant_id,platform,arch,version,build,channel,changelog,size_bytes,sha256,created_at,page_url,download_url}]}`; with a secret, `X-Fenfa-Signature: sha256=<hex HMAC-SHA256(secret, body)>`. The URL and secret are never returned by the API.
 
+### Install page access
+
+Each product's install page is public by default. Under "访问控制" on its admin page, admins and the product's personal tokens can require a password (stored as a salted PBKDF2 hash) or allow only share links. Share links (`/products/<slug>?s=<token>`) last 1, 7, or 30 days, work in both modes, and can be copied again or revoked. A correct password or link sets an HttpOnly cookie for that product: up to 30 days for a password, no longer than the link for a share link. Changing the password or mode, or revoking the link, ends the access it gave. Without access, the product JSON, downloads, iOS manifests, and device registration answer `403 ACCESS_REQUIRED`; download and manifest links in the product JSON carry a signed `a` parameter valid for 24 hours, because iOS fetches them without cookies. Webhook messages for such products link to the install page instead of direct downloads, and the legacy `/api/apps/:id` API serves public products only. With S3 storage, `/d` still redirects to the public object URL, so the file itself is only as private as that URL.
+
+### In-app update check
+
+Apps can ask for their newest release without a token: `GET /api/products/<id or slug>/latest?platform=ios|android|macos|windows|linux` with optional `arch`, `channel` (exact match), and `build` (the running build). It considers published platforms only and picks the highest build, then the newest upload, like the install page. The response is `{"ok":true,"data":{product:{id,slug,name},platform,arch,version,build,channel,changelog,min_os,size_bytes,sha256,created_at,page_url,download_url,update_available}}`; `update_available` (latest build greater than `build`) appears only when `build` is given, and `download_url` only for public products, so apps send people to `page_url` otherwise. No match returns 404.
+
+### Release retention
+
+Under "编辑产品", set "每个平台保留最近 N 个版本" (`retain_releases`, 0 keeps all). After each upload, older releases of that platform variant beyond N are deleted with their installation packages; the new release is always kept. The product page shows the storage used and the release count.
+
+### Backup and restore
+
+Under 系统设置 → "定时备份", enable scheduled backups, the interval (1–168 hours, default 24), and how many copies to keep (default 7); "立即备份" runs one now (`POST /admin/api/backup/run`). Each backup is a consistent SQLite snapshot (`VACUUM INTO`), gzipped and uploaded to the S3/R2 bucket from the settings as `backups/fenfa-<UTC timestamp>.db.gz`; S3 credentials are required even with Local storage. It covers products, releases, devices, tokens, settings, and encrypted signing materials, but not installation package files kept on local disk. The database stores the S3 key and the Apple private key in plaintext, so keep the backup bucket private. To restore:
+
+1. Download the object and run `gunzip fenfa-<timestamp>.db.gz`.
+2. Stop the container: `docker stop fenfa`.
+3. Replace `fenfa.db` in the `/data` volume with the restored file and delete any `fenfa.db-wal` and `fenfa.db-shm` next to it.
+4. Start it again with the same `FENFA_SECRET_KEY` (needed to use the signing materials): `docker start fenfa`.
+
 ## Configuration & Architecture
 
 See [`docs/config.example.json`](docs/config.example.json), [`internal/server/router.go`](internal/server/router.go), and `fenfa schema`. Key env vars: `FENFA_PORT`, `FENFA_DATA_DIR`, `FENFA_PRIMARY_DOMAIN`, `FENFA_MCP_ENABLED`, `FENFA_ADMIN_TOKEN`, `FENFA_SIGNING_DIR` (see [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)), `FENFA_SECRET_KEY` (32 random bytes in base64, `openssl rand -base64 32`; encrypts signing secrets managed under `/admin/api/signing/secrets`, which take precedence over `FENFA_SIGNING_DIR`; `POST /admin/api/signing/ios-certificate` requests an Apple Distribution certificate with the App Store Connect key from system settings and stores it there, using one of the team's limited certificate slots).

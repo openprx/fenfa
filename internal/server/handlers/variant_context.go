@@ -84,6 +84,8 @@ type cachedIcon struct {
 type cachedManifest struct {
 	status                                  int
 	errMsg, relID, bundleID, version, title string
+	productID                               string
+	locked                                  bool // the product is not public: check access on every request
 }
 
 type cachedElig struct {

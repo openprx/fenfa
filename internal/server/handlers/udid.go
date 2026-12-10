@@ -183,12 +183,15 @@ func UDIDProfile(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 				c.String(http.StatusNotFound, "iOS variant not found")
 				return
 			}
+			if !requireFileAccess(c, db, ctx.Product) {
+				return
+			}
 			appID = ""
 			if ctx.Variant.LegacyAppID != nil {
 				appID = *ctx.Variant.LegacyAppID
 			}
 		} else if appID != "" {
-			if db.First(&store.App{}, "id = ? AND platform = ? AND published = ?", appID, "ios", true).Error != nil {
+			if db.First(&store.App{}, "id = ? AND platform = ? AND published = ?", appID, "ios", true).Error != nil || legacyAppLocked(db, appID) {
 				c.String(http.StatusNotFound, "iOS app not found")
 				return
 			}

@@ -46,6 +46,27 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 管理员和持有该产品的个人 Token 都可以在产品页的「更新通知」里为每个产品配置一个 Webhook：钉钉自定义机器人（卡片消息，底部每个平台一个下载按钮，可选「加签」密钥；用「自定义关键词」时关键词设为 `新版本`），或通用 JSON 地址。同一产品的上传会合并：最后一个新版本上传 2 分钟内没有新包，就发出一条消息，列出各平台的版本、下载或安装链接和更新内容。未公开的产品或已下架的平台不会通知。JSON 地址收到 `{"event":"release.published","product":{id,slug,name,url},"releases":[{id,variant_id,platform,arch,version,build,channel,changelog,size_bytes,sha256,created_at,page_url,download_url}]}`；设置密钥后带 `X-Fenfa-Signature: sha256=<HMAC-SHA256(密钥, 请求体) 的十六进制>`。地址和密钥不会经 API 返回。
 
+### 安装页访问控制
+
+产品安装页默认公开。管理员和持有该产品的个人 Token 可以在产品页的「访问控制」里改为「需要密码」（密码只存加盐的 PBKDF2 哈希）或「仅分享链接」。分享链接形如 `/products/<路径别名>?s=<令牌>`，有效期 1、7 或 30 天，两种模式下都能用，可随时再次复制或吊销。输对密码或打开有效链接后，浏览器得到该产品的 HttpOnly Cookie：密码最长 30 天，分享链接不超过链接本身的有效期。修改密码或访问方式、吊销链接后，原来的访问权限立即失效。没有权限时，产品 JSON、下载、iOS 清单和设备登记都返回 `403 ACCESS_REQUIRED`；产品 JSON 里的下载和清单链接带有 24 小时有效的签名参数 `a`，因为 iOS 获取它们时不带 Cookie。这类产品的 Webhook 消息改为指向安装页，旧版 `/api/apps/:id` 接口只服务公开产品。使用 S3 存储时，`/d` 仍会跳转到对象的公开地址，文件本身的私密程度取决于该地址。
+
+### 应用内更新检查
+
+应用无需 Token 即可查询最新版本：`GET /api/products/<产品 ID 或路径别名>/latest?platform=ios|android|macos|windows|linux`，可选 `arch`、`channel`（精确匹配）和 `build`（当前运行的构建号）。只看已上架的平台，与安装页一样取构建号最大、其次上传最新的版本。返回 `{"ok":true,"data":{product:{id,slug,name},platform,arch,version,build,channel,changelog,min_os,size_bytes,sha256,created_at,page_url,download_url,update_available}}`；传了 `build` 才有 `update_available`（最新构建号大于 `build`），只有公开产品才有 `download_url`，否则应用应引导用户打开 `page_url`。没有匹配的版本时返回 404。
+
+### 版本保留
+
+在产品页「编辑产品」里设置「每个平台保留最近 N 个版本」（`retain_releases`，0 表示全部保留）。每次上传后，该平台超出 N 个的旧版本连同安装包一起删除，新上传的版本始终保留。产品页会显示占用空间和版本数。
+
+### 备份与恢复
+
+在「系统设置」的「定时备份」里启用定时备份，设置间隔（1 至 168 小时，默认 24）和保留份数（默认 7）；「立即备份」会马上执行一次（`POST /admin/api/backup/run`）。每次备份用 `VACUUM INTO` 生成一致的 SQLite 快照，gzip 压缩后上传到系统设置里的 S3/R2 存储桶，对象名为 `backups/fenfa-<UTC 时间>.db.gz`；即使存储类型为 Local，也要填写 S3 凭据。备份包含产品、版本记录、设备、Token、设置和加密的签名材料，不含存放在本地磁盘的安装包文件。数据库里的 S3 密钥和 Apple 私钥是明文，备份存储桶务必设为私有。恢复步骤：
+
+1. 下载备份对象，运行 `gunzip fenfa-<时间>.db.gz`。
+2. 停止容器：`docker stop fenfa`。
+3. 用解压出的文件替换 `/data` 卷里的 `fenfa.db`，并删除旁边的 `fenfa.db-wal` 和 `fenfa.db-shm`（如有）。
+4. 使用相同的 `FENFA_SECRET_KEY` 启动容器（签名材料需要它解密）：`docker start fenfa`。
+
 ### 远程 MCP
 
 设置 `-e FENFA_MCP_ENABLED=true`（或 `server.mcp_enabled`）与 `FENFA_PRIMARY_DOMAIN`，宿主以 Streamable HTTP 连接 `/mcp` 并附带 `Authorization: Bearer <管理员或个人 Token>`。

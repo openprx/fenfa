@@ -99,10 +99,11 @@ type mcpListOutput struct {
 }
 
 type mcpUpdateProductInput struct {
-	Product     string  `json:"product" jsonschema:"Product ID or slug"`
-	Name        string  `json:"name,omitempty"`
-	Slug        string  `json:"slug,omitempty" jsonschema:"New public URL slug; must be unused"`
-	Description *string `json:"description,omitempty" jsonschema:"New description; an empty string clears it"`
+	Product        string  `json:"product" jsonschema:"Product ID or slug"`
+	Name           string  `json:"name,omitempty"`
+	Slug           string  `json:"slug,omitempty" jsonschema:"New public URL slug; must be unused"`
+	Description    *string `json:"description,omitempty" jsonschema:"New description; an empty string clears it"`
+	RetainReleases *int    `json:"retain_releases,omitempty" jsonschema:"Keep only the newest N releases per variant (0-1000; 0 keeps all). Older releases are deleted after the next upload"`
 }
 
 type mcpUpdateVariantInput struct {
@@ -180,7 +181,7 @@ func NewMCPServer(db *gorm.DB, cfg *config.Config, principal *middleware.Princip
 	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_inspect_product", Description: "Inspect a product, including empty variants and every release with download counts, channel, changelog, and links.", Annotations: readOnly}, t.inspect)
 	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_create_product", Description: "Create a new unpublished product. An occupied slug receives a numeric suffix; use the returned slug."}, t.create)
 	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_ensure_variant", Description: "Find or create a platform variant keyed by platform, architecture, installer type, and identifier. Use the returned ID to upload an artifact with the Fenfa CLI.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, t.ensureVariant)
-	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_update_product", Description: "Change a product's name, slug, or description. Omitted fields are kept.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, t.updateProduct)
+	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_update_product", Description: "Change a product's name, slug, description, or release retention. Omitted fields are kept.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, t.updateProduct)
 	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_update_variant", Description: "Change a variant's display name, minimum OS, visibility, or sort order. Omitted fields are kept.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, t.updateVariant)
 	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_update_release", Description: "Change a release's changelog, channel, or minimum OS. Omitted fields are kept; an empty string clears a field.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, t.updateRelease)
 	mcp.AddTool(srv, &mcp.Tool{Name: "fenfa_publish_product", Description: "Make the product's install page public; it lists published variants that have at least one release. Fails when no such variant exists. Call only after the user authorizes it.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true}}, t.publish)
@@ -318,7 +319,7 @@ func (t *mcpProductTools) inspect(ctx context.Context, _ *mcp.CallToolRequest, i
 	for _, v := range variants {
 		item := mcpInspectVariant{mcpVariantOutput: variantOutput(v), Releases: []mcpReleaseOutput{}}
 		for _, r := range releases[v.ID] {
-			a := releaseActions(productPathKey(p), v.Platform, domains, r.ID)
+			a := releaseActions(productPathKey(p), v.Platform, domains, r.ID, "")
 			rel := releaseOutput(r)
 			rel.DownloadURL, rel.ReleaseURL, rel.IOSInstallURL = a.Download, a.ReleasePage, a.IOSInstall
 			item.Releases = append(item.Releases, rel)
@@ -334,10 +335,10 @@ func (t *mcpProductTools) updateProduct(ctx context.Context, _ *mcp.CallToolRequ
 	if err != nil {
 		return nil, mcpProductReceipt{}, err
 	}
-	if strings.TrimSpace(in.Name) == "" && in.Slug == "" && in.Description == nil {
-		return nil, mcpProductReceipt{}, errors.New("specify at least one of name, slug, description")
+	if strings.TrimSpace(in.Name) == "" && in.Slug == "" && in.Description == nil && in.RetainReleases == nil {
+		return nil, mcpProductReceipt{}, errors.New("specify at least one of name, slug, description, retain_releases")
 	}
-	if err := updateProductFields(db, &p, adminProductInput{Name: in.Name, Slug: in.Slug, Description: in.Description}); err != nil {
+	if err := updateProductFields(db, &p, adminProductInput{Name: in.Name, Slug: in.Slug, Description: in.Description, RetainReleases: in.RetainReleases}); err != nil {
 		return nil, mcpProductReceipt{}, err
 	}
 	return nil, productReceipt(t.domains(), p), nil

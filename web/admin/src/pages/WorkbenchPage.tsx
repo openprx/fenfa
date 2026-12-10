@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import { Icon } from '../components/Icon'
 import { Field, Modal, useFeedback } from '../components/Feedback'
 import {
-  copyText, createVariant, deleteProduct, deleteProductWebhook, deleteRelease, deleteVariant, getProduct, getProductWebhook, parseApp,
-  saveProductWebhook, testProductWebhook, updateProduct, updateVariant, uploadRelease, type UploadResponse,
+  copyText, createShareLink, createVariant, deleteProduct, deleteProductWebhook, deleteRelease, deleteShareLink, deleteVariant, getProduct, getProductWebhook,
+  getVariantSigning, listShareLinks, parseApp, saveProductWebhook, testProductWebhook, updateProduct, updateVariant, uploadRelease, type UploadResponse,
 } from '../lib/api'
 import { firstLine, formatBytes, formatDateTime, isProfileExpired, joinClasses, platformLabel, releaseLabel } from '../lib/format'
 import { navigate } from '../lib/router'
-import type { AdminVariant, Platform, ProductDetail, ProductWebhook, WebhookKind } from '../types'
+import { canSignPlatform, SigningModal } from './Signing'
+import type { AccessMode, AdminVariant, Platform, ProductDetail, ProductWebhook, ShareLink, WebhookKind } from '../types'
 
 const PLATFORMS: Platform[] = ['ios', 'android', 'macos', 'windows', 'linux']
 const PLATFORM_DEFAULTS: Record<Platform, { arch: string; installer: string; minOS: string; accept: string }> = {
@@ -18,7 +19,7 @@ const PLATFORM_DEFAULTS: Record<Platform, { arch: string; installer: string; min
 const variantLabel = (v: AdminVariant) => [v.arch, v.installer_type ? `.${v.installer_type}` : '', v.min_os ? `${platformLabel(v.platform)} ${v.min_os}+` : ''].filter(Boolean).join(' · ')
 const variantOptLabel = (v: AdminVariant) => `${v.arch ? `${v.arch} · ` : ''}${v.installer_type ? `.${v.installer_type}` : platformLabel(v.platform)}`
 
-export function WorkbenchPage({ productID, onChanged }: { productID: string; onChanged: () => void }) {
+export function WorkbenchPage({ productID, isAdmin, onChanged }: { productID: string; isAdmin: boolean; onChanged: () => void }) {
   const { notify, confirm } = useFeedback()
   const [detail, setDetail] = useState<ProductDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -26,7 +27,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
   const [activePlatform, setActivePlatform] = useState<Platform>('ios')
   const [activeVariantID, setActiveVariantID] = useState('')
   const [publishing, setPublishing] = useState(false)
-  const [modal, setModal] = useState<null | { kind: 'product' } | { kind: 'webhook' } | { kind: 'variant'; variant: AdminVariant | null }>(null)
+  const [modal, setModal] = useState<null | { kind: 'product' } | { kind: 'webhook' } | { kind: 'access' } | { kind: 'variant'; variant: AdminVariant | null } | { kind: 'signing'; variant: AdminVariant }>(null)
   const [copied, setCopied] = useState(false)
   const [savingState, setSavingState] = useState(false)
 
@@ -50,6 +51,14 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
   }, [activeVariants, activeVariantID])
 
   const activeVariant = activeVariants.find((v) => v.id === activeVariantID) || activeVariants[0] || null
+  // Signing endpoints are admin-only; personal tokens never see the signing entry.
+  const canSign = isAdmin && Boolean(activeVariant && canSignPlatform(activeVariant.platform))
+  const [signingOn, setSigningOn] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    if (!canSign || !activeVariant) return
+    const id = activeVariant.id
+    getVariantSigning(id).then((r) => setSigningOn((cur) => ({ ...cur, [id]: r.enabled }))).catch(() => undefined)
+  }, [canSign, activeVariant])
   const releaseRows = useMemo(() => activeVariants.flatMap((variant) => variant.releases.map((release) => ({ release, variant }))).sort((a, b) => Date.parse(b.release.created_at) - Date.parse(a.release.created_at)), [activeVariants])
   const product = detail?.product
 
@@ -72,7 +81,8 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
           <span className="prod-icon prod-icon--lg" style={{ color: '#ffffff' }}>{product.icon_url ? <img src={product.icon_url} alt={product.name} /> : <span>{product.name.slice(0, 1).toUpperCase()}</span>}</span>
           <div>
             <h1 className="page-title">{product.name}</h1>
-            <p className="wb-slug">/products/{product.slug}<span className={joinClasses('state-text', product.published ? 'state-text--on' : 'state-text--off')}>{product.published ? '已公开' : '未公开'}</span></p>
+            <p className="wb-slug">/products/{product.slug}<span className={joinClasses('state-text', product.published ? 'state-text--on' : 'state-text--off')}>{product.published ? '已公开' : '未公开'}</span>
+              {detail.usage ? <span>占用 {formatBytes(detail.usage.size_bytes) || '0 B'} · {detail.usage.release_count} 个版本{product.retain_releases ? ` · 每个平台保留最近 ${product.retain_releases} 个` : ''}</span> : null}</p>
           </div>
         </div>
         <div className="wb-actions">
@@ -84,6 +94,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
         <button type="button" className="text-btn" onClick={() => setModal({ kind: 'product' })}>编辑产品</button><span className="dot-sep" aria-hidden="true" />
         <button type="button" className="text-btn" disabled={savingState} onClick={async () => { setSavingState(true); await runAction(() => updateProduct(product.id, { published: !product.published }).then(() => {}), product.published ? '产品已下架' : '产品已公开'); setSavingState(false) }}>{product.published ? '下架产品' : '公开产品'}</button><span className="dot-sep" aria-hidden="true" />
         <button type="button" className="text-btn" onClick={() => setModal({ kind: 'webhook' })}>更新通知</button><span className="dot-sep" aria-hidden="true" />
+        <button type="button" className="text-btn" onClick={() => setModal({ kind: 'access' })}>访问控制 · {ACCESS_LABELS[product.access_mode || 'public']}</button><span className="dot-sep" aria-hidden="true" />
         <button type="button" className="text-btn text-btn--danger" onClick={() => confirmRemove('删除产品', `将永久删除「${product.name}」及其全部平台、版本与安装包文件，此操作不可撤销。`, '删除产品', () => deleteProduct(product.id).then(() => {}), '产品已删除', () => { onChanged(); navigate('/products') })}>删除产品</button>
       </div>
       {groups.length === 0 ? (
@@ -101,6 +112,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
               <span className={joinClasses('state-text', activeVariant.published ? 'state-text--on' : 'state-text--off')}>{activeVariant.published ? '已上架' : '已下架'}</span>
               <span className="wb-variant-actions">
                 <button type="button" className="text-btn" onClick={() => setModal({ kind: 'variant', variant: activeVariant })}>编辑</button><span className="dot-sep" aria-hidden="true" />
+                {canSign ? <><button type="button" className="text-btn" onClick={() => setModal({ kind: 'signing', variant: activeVariant })}>{signingOn[activeVariant.id] ? '签名 · 已开启' : '签名'}</button><span className="dot-sep" aria-hidden="true" /></> : null}
                 <button type="button" className="text-btn" onClick={() => runAction(() => updateVariant(activeVariant.id, { published: !activeVariant.published }).then(() => {}), activeVariant.published ? '平台已下架' : '平台已上架')}>{activeVariant.published ? '下架' : '上架'}</button><span className="dot-sep" aria-hidden="true" />
                 <button type="button" className="text-btn text-btn--danger" onClick={() => confirmRemove('删除平台', `将删除 ${platformLabel(activeVariant.platform)}${activeVariant.arch ? `（${activeVariant.arch}）` : ''} 及其全部版本与安装包文件。`, '删除平台', () => deleteVariant(activeVariant.id).then(() => {}), '平台已删除')}>删除</button>
               </span>
@@ -130,6 +142,8 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
       )}
       {modal?.kind === 'product' ? <EditProductModal product={product} onClose={() => setModal(null)} onSaved={async () => { setModal(null); await load(); onChanged() }} />
         : modal?.kind === 'webhook' ? <WebhookModal productID={product.id} onClose={() => setModal(null)} />
+        : modal?.kind === 'signing' ? <SigningModal variant={modal.variant} onClose={() => setModal(null)} onChanged={(on) => setSigningOn((cur) => ({ ...cur, [modal.variant.id]: on }))} />
+        : modal?.kind === 'access' ? <AccessModal product={product} onClose={() => setModal(null)} onSaved={async () => { await load(); onChanged() }} />
         : modal?.kind === 'variant' ? <VariantModal productID={product.id} platform={modal.variant?.platform || activePlatform} variant={modal.variant} onClose={() => setModal(null)} onSaved={async (v) => { setModal(null); setActivePlatform(v.platform); setActiveVariantID(v.id); await load(); onChanged() }} /> : null}
     </>
   )
@@ -137,13 +151,15 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
 
 function EditProductModal({ product, onClose, onSaved }: { product: ProductDetail['product']; onClose: () => void; onSaved: () => Promise<void> }) {
   const { notify } = useFeedback()
-  const [f, setF] = useState({ name: product.name, slug: product.slug, description: product.description || '', published: product.published })
+  const [f, setF] = useState({ name: product.name, slug: product.slug, description: product.description || '', published: product.published, retain: String(product.retain_releases ?? 0) })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   async function submit(e: FormEvent) {
     e.preventDefault(); if (!f.name.trim()) { setError('请输入产品名称'); return }
+    const retain = Number(f.retain.trim() || '0')
+    if (!Number.isInteger(retain) || retain < 0 || retain > 1000) { setError('保留版本数须为 0 至 1000 的整数'); return }
     setSaving(true); setError('')
-    try { await updateProduct(product.id, { name: f.name.trim(), slug: f.slug.trim(), description: f.description.trim(), published: f.published }); notify('产品已更新', 'success'); await onSaved() }
+    try { await updateProduct(product.id, { name: f.name.trim(), slug: f.slug.trim(), description: f.description.trim(), published: f.published, retain_releases: retain }); notify('产品已更新', 'success'); await onSaved() }
     catch (err) { setError(err instanceof Error ? err.message : '保存失败') } finally { setSaving(false) }
   }
   return (
@@ -152,6 +168,8 @@ function EditProductModal({ product, onClose, onSaved }: { product: ProductDetai
         <Field label="产品名称"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus /></Field>
         <Field label="路径别名"><input className="input" value={f.slug} onChange={(e) => setF({ ...f, slug: e.target.value })} /></Field>
         <Field label="产品说明"><textarea className="input textarea" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} rows={3} /></Field>
+        <Field label="每个平台保留最近 N 个版本"><input className="input" type="number" min={0} max={1000} value={f.retain} onChange={(e) => setF({ ...f, retain: e.target.value })} /></Field>
+        <p className="hint-line">0 表示全部保留；上传新版本后自动删除更早的版本和安装包。</p>
         <label className="check-line"><input type="checkbox" checked={f.published} onChange={(e) => setF({ ...f, published: e.target.checked })} /><span>公开产品（安装页可访问）</span></label>
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="modal-actions"><button type="button" className="btn btn--soft" onClick={onClose}>取消</button><button type="submit" className="btn btn--primary" disabled={saving}>{saving ? '正在保存…' : '保存'}</button></div>
@@ -214,6 +232,90 @@ function WebhookModal({ productID, onClose }: { productID: string; onClose: () =
           </div>
         </form>
       )}
+    </Modal>
+  )
+}
+
+const ACCESS_LABELS: Record<AccessMode, string> = { public: '公开', password: '需要密码', link: '仅分享链接' }
+const ACCESS_HINTS: Record<AccessMode, string> = {
+  public: '拿到安装链接的人都能打开安装页并下载。',
+  password: '打开安装页要先输入密码，同一浏览器 30 天内不用再输。分享链接也可以直接打开。',
+  link: '只有带分享链接的人能打开安装页，链接到期后失效。',
+}
+const SHARE_DAYS = [1, 7, 30]
+
+function AccessModal({ product, onClose, onSaved }: { product: ProductDetail['product']; onClose: () => void; onSaved: () => Promise<void> }) {
+  const { notify, confirm } = useFeedback()
+  const [mode, setMode] = useState<AccessMode>(product.access_mode || 'public')
+  const [password, setPassword] = useState('')
+  const [links, setLinks] = useState<ShareLink[] | null>(null)
+  const [days, setDays] = useState(7)
+  const [label, setLabel] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const loadLinks = useCallback(() => listShareLinks(product.id).then(setLinks).catch((e: unknown) => setError(e instanceof Error ? e.message : '加载失败')), [product.id])
+  useEffect(() => { void loadLinks() }, [loadLinks])
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true); setError('')
+    try { await fn() } catch (e) { setError(e instanceof Error ? e.message : '操作失败') } finally { setBusy(false) }
+  }
+  function save(e: FormEvent) {
+    e.preventDefault()
+    if (mode === 'password' && !product.password_set && !password) { setError('请设置访问密码'); return }
+    void run(async () => {
+      await updateProduct(product.id, { access_mode: mode, ...(password ? { password } : {}) })
+      setPassword(''); notify('访问控制已保存', 'success'); await onSaved()
+    })
+  }
+  const create = () => run(async () => {
+    const { link } = await createShareLink(product.id, { days, label: label.trim() })
+    setLabel(''); await loadLinks()
+    notify(await copyText(link.url) ? '分享链接已生成并复制' : '分享链接已生成', 'success')
+  })
+  async function revoke(l: ShareLink) {
+    if (!await confirm({ title: '吊销分享链接', message: '吊销后，这个链接和用它打开过安装页的浏览器都会立即失去访问权限。', confirmText: '吊销', danger: true })) return
+    await run(async () => { await deleteShareLink(product.id, l.id); await loadLinks(); notify('分享链接已吊销', 'success') })
+  }
+
+  return (
+    <Modal title="访问控制" onClose={() => { if (!busy) onClose() }} size="wide">
+      <form className="form-stack" onSubmit={save}>
+        <div className="seg seg--start" role="tablist" aria-label="访问方式">
+          {(Object.keys(ACCESS_LABELS) as AccessMode[]).map((m) => <button key={m} type="button" role="tab" className={joinClasses('seg-btn', mode === m && 'seg-btn--on')} onClick={() => setMode(m)}>{ACCESS_LABELS[m]}</button>)}
+        </div>
+        <p className="hint-line">{ACCESS_HINTS[mode]}</p>
+        {mode === 'password' ? (
+          <Field label="访问密码"><input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={product.password_set ? '已设置，留空保持不变' : '设置访问密码'} autoComplete="new-password" maxLength={128} /></Field>
+        ) : null}
+        <div className="modal-actions"><button type="submit" className="btn btn--primary" disabled={busy}>{busy ? '正在处理…' : '保存访问方式'}</button></div>
+      </form>
+      <div className="share-sec">
+        <h3 className="sec-title">分享链接</h3>
+        <p className="hint-line">在「需要密码」和「仅分享链接」下可用；公开时不需要。复制后发给测试者即可直接打开安装页。</p>
+        {links === null ? <p className="empty-line">正在加载…</p> : links.length === 0 ? <p className="empty-line">还没有分享链接。</p> : (
+          <div className="share-list">
+            {links.map((l) => (
+              <div className="share-row" key={l.id}>
+                <div className="share-main">
+                  <span className="device-name">{l.label || '未备注'}</span>
+                  <span className={joinClasses('device-udid', l.expired && 'text-danger')}>{l.expired ? `已过期 · ${formatDateTime(l.expires_at)}` : `有效期至 ${formatDateTime(l.expires_at)}`}</span>
+                </div>
+                <div className="row-actions">
+                  {!l.expired ? <button type="button" className="text-btn" disabled={busy} onClick={async () => { const ok = await copyText(l.url); notify(ok ? '链接已复制' : '复制失败，请手动复制', ok ? 'success' : 'danger') }}>复制链接</button> : null}
+                  <button type="button" className="text-btn text-btn--danger" disabled={busy} onClick={() => void revoke(l)}>{l.expired ? '删除' : '吊销'}</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="share-create">
+          <select className="input input--compact" value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="有效期">{SHARE_DAYS.map((d) => <option key={d} value={d}>有效期 {d} 天</option>)}</select>
+          <input className="input input--compact share-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="备注（可选），例如：外包测试组" maxLength={128} aria-label="备注" />
+          <button type="button" className="btn btn--soft" disabled={busy} onClick={() => void create()}>生成分享链接</button>
+        </div>
+      </div>
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
     </Modal>
   )
 }

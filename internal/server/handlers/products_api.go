@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -74,6 +75,20 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "product not published")
 			return
 		}
+		allowed, grant, err := productAccess(c, db, product)
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to check access")
+			return
+		}
+		if !allowed {
+			writeAccessRequired(c, product, productIconURL(product, domains.Primary))
+			return
+		}
+		grantParam, err := fileGrantParam(db, grant)
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "INTERNAL", "failed to sign links")
+			return
+		}
 
 		variants, releaseMap, profileMap, err := loadProductTree(db, product.ID, true)
 		if err != nil {
@@ -91,7 +106,7 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 					"id": r.ID, "version": r.Version, "build": r.Build, "created_at": r.CreatedAt,
 					"download_count": r.DownloadCount, "size_bytes": r.SizeBytes, "channel": r.Channel,
 					"min_os": r.MinOS, "changelog": r.Changelog, "notarized": r.Notarized,
-					"actions": releaseActions(productKey, v.Platform, domains, r.ID),
+					"actions": releaseActions(productKey, v.Platform, domains, r.ID, grantParam),
 				}
 				if p, ok := profileMap[r.ID]; ok {
 					rd["provisioning_profile"] = formatProvisioningProfile(p)
@@ -116,8 +131,78 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			errJSON(c, http.StatusInternalServerError, "ENCODE", err.Error())
 			return
 		}
-		cachePut(db, cacheKey, gen, body)
+		// Links in a non-public product's payload are signed for this visitor.
+		if grant == nil {
+			cachePut(db, cacheKey, gen, body)
+		} else {
+			c.Header("Cache-Control", "no-store")
+		}
 		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+	}
+}
+
+// ProductLatestRelease answers in-app update checks with a platform's newest
+// release, ordered like the install page: highest build, then newest upload.
+// Non-public products omit download_url; clients open the gated page_url.
+func ProductLatestRelease(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		platform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
+		if !isValidPlatform(platform) {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "platform must be ios, android, macos, windows, or linux")
+			return
+		}
+		var current int64
+		hasBuild := c.Query("build") != ""
+		if hasBuild {
+			n, err := strconv.ParseInt(c.Query("build"), 10, 64)
+			if err != nil {
+				errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "build must be an integer")
+				return
+			}
+			current = n
+		}
+		p, err := findProductForKey(db, c.Param("productID"))
+		if err != nil || !p.Published {
+			errJSON(c, http.StatusNotFound, "NOT_FOUND", "product not found")
+			return
+		}
+		q := db.Model(&store.Release{}).Select("releases.*").Joins("JOIN variants ON variants.id = releases.variant_id").
+			Where("variants.product_id = ? AND variants.published AND variants.platform = ?", p.ID, platform)
+		if arch := c.Query("arch"); arch != "" {
+			q = q.Where("variants.arch = ?", arch)
+		}
+		if channel := c.Query("channel"); channel != "" {
+			q = q.Where("releases.channel = ?", channel)
+		}
+		var r store.Release
+		if err := q.Order("releases.build desc, releases.created_at desc").Limit(1).Find(&r).Error; err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to load releases")
+			return
+		}
+		if r.ID == "" {
+			errJSON(c, http.StatusNotFound, "NOT_FOUND", "no matching release")
+			return
+		}
+		var v store.Variant
+		if err := db.Select("id, arch").Where("id = ?", r.VariantID).First(&v).Error; err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to load variant")
+			return
+		}
+		d := resolvePublicDomains(c, db, cfg)
+		data := gin.H{
+			"product": gin.H{"id": p.ID, "slug": p.Slug, "name": p.Name}, "platform": platform, "arch": v.Arch,
+			"version": r.Version, "build": r.Build, "channel": r.Channel, "changelog": r.Changelog, "min_os": r.MinOS,
+			"size_bytes": r.SizeBytes, "sha256": r.SHA256, "created_at": r.CreatedAt,
+			"page_url": d.Primary + "/products/" + productPathKey(p) + "?r=" + r.ID,
+		}
+		if isPublicProduct(p) {
+			data["download_url"] = d.DownloadBase + "/d/" + r.ID
+		}
+		if hasBuild {
+			data["update_available"] = r.Build > current
+		}
+		c.Header("Cache-Control", "no-store")
+		okJSON(c, http.StatusOK, data)
 	}
 }
 
@@ -132,10 +217,12 @@ func findProductForKey(db *gorm.DB, key string) (store.Product, error) {
 	return p, nil
 }
 
-func releaseActions(productKey, platform string, domains publicDomains, releaseID string) releaseActionLinks {
-	a := releaseActionLinks{Download: domains.DownloadBase + "/d/" + releaseID, ReleasePage: domains.Primary + "/products/" + productKey + "?r=" + releaseID}
+// releaseActions builds a release's links. A non-empty grant is appended to
+// the download and manifest URLs, which iOS fetches without cookies.
+func releaseActions(productKey, platform string, domains publicDomains, releaseID, grant string) releaseActionLinks {
+	a := releaseActionLinks{Download: withGrantParam(domains.DownloadBase+"/d/"+releaseID, grant), ReleasePage: domains.Primary + "/products/" + productKey + "?r=" + releaseID}
 	if strings.EqualFold(platform, "ios") {
-		a.IOSManifest = domains.Primary + "/ios/" + releaseID + "/manifest.plist"
+		a.IOSManifest = withGrantParam(domains.Primary+"/ios/"+releaseID+"/manifest.plist", grant)
 		a.IOSInstall = "itms-services://?action=download-manifest&url=" + url.QueryEscape(a.IOSManifest)
 	}
 	return a

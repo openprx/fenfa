@@ -1,4 +1,4 @@
-import type { AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, SystemSettings, VariantOption, WebhookKind, WhoAmI } from '../types'
+import type { AccessMode, AccessToken, AdminRelease, AdminVariant, BackupResult, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, ShareLink, SigningSecret, SystemSettings, VariantOption, VariantSigning, WebhookKind, WhoAmI } from '../types'
 
 const TOKEN_KEY = 'fenfa_admin_token'
 export const AUTH_ERROR_EVENT = 'fenfa:auth-error'
@@ -25,6 +25,13 @@ const ERR_MAP: Array<[RegExp, string]> = [
   [/Apple API not configured/i, 'Apple API 尚未配置'], [/Failed to create client/i, 'Apple 凭据无效'],
   [/webhook url is required/i, '请填写 Webhook 地址'], [/webhook url must be/i, 'Webhook 地址须以 http:// 或 https:// 开头'],
   [/webhook not configured/i, '尚未配置更新通知'],
+  [/identifier must be the bundle ID/i, 'Bundle ID 或包名格式不正确'], [/Android signing requires key_alias/i, '请填写密钥别名'],
+  [/unsupported signing secret/i, '不支持的签名文件'],
+  [/password access requires a password/i, '请设置访问密码'], [/password must be at most/i, '访问密码不能超过 128 个字符'],
+  [/days must be/i, '有效期须为 1 至 365 天，备注不超过 128 个字符'], [/share link not found/i, '分享链接不存在'],
+  [/backups need S3/i, '备份需要先填写完整的 S3 / R2 凭据'], [/backup is already running/i, '已有备份正在进行，请稍后再试'],
+  [/backup_interval_hours must be/i, '备份间隔须为 1 至 168 小时'], [/backup_keep must be/i, '保留份数须为 1 至 365'],
+  [/retain_releases must be/i, '保留版本数须为 0 至 1000'],
   [/network/i, '网络连接失败，请稍后重试'],
 ]
 
@@ -33,6 +40,12 @@ export function translateApiMessage(message?: string, code?: string): string {
   if (code === 'PARSE_ERROR' || /parse error/i.test(raw)) return '安装包解析失败，请确认文件完整'
   if (code === 'SIGNING_FAILED') return `签名或公证失败，版本未发布。${raw}`
   if (code === 'WEBHOOK_FAILED') return `测试消息发送失败：${raw}`
+  if (code === 'SECRET_KEY_MISSING') return '服务器没有设置 FENFA_SECRET_KEY，无法保存签名材料'
+  if (code === 'IDENTITY_EXISTS') return '已经有 iOS 分发证书，请先删除再添加'
+  if (code === 'APPLE_NOT_CONFIGURED') return '请先在「系统设置」里配置 Apple Developer API'
+  if (code === 'APPLE') return `Apple 拒绝了请求：${raw}`
+  if (code === 'TOO_LARGE') return '文件过大，签名文件不能超过 2 MB'
+  if (code === 'BACKUP_FAILED') return `备份失败：${raw}`
   return ERR_MAP.find(([p]) => p.test(raw))?.[1] || raw || '请求失败'
 }
 
@@ -61,7 +74,7 @@ export const verifyToken = (token: string) => api<{ items: ProductSummary[]; tot
 export const listProducts = async (): Promise<ProductSummary[]> => (await api<{ items: ProductSummary[]; total: number }>('/admin/api/products?limit=500')).items || []
 export const getProduct = (id: string) => api<ProductDetail>(`/admin/api/products/${enc(id)}`)
 export const createProduct = (input: { name: string; slug?: string; description?: string; published?: boolean }) => jsonReq<{ product: ProductDetail['product'] }>('/admin/api/products', 'POST', input)
-export const updateProduct = (id: string, input: Partial<{ name: string; slug: string; description: string; published: boolean }>) => jsonReq<{ product: ProductDetail['product'] }>(`/admin/api/products/${enc(id)}`, 'PUT', input)
+export const updateProduct = (id: string, input: Partial<{ name: string; slug: string; description: string; published: boolean; retain_releases: number; access_mode: AccessMode; password: string }>) => jsonReq<{ product: ProductDetail['product'] }>(`/admin/api/products/${enc(id)}`, 'PUT', input)
 export const deleteProduct = (id: string) => jsonReq<void>(`/admin/api/products/${enc(id)}`, 'DELETE')
 export const createVariant = (pid: string, input: Partial<AdminVariant> & { platform: string }) => jsonReq<{ variant: AdminVariant }>(`/admin/api/products/${enc(pid)}/variants`, 'POST', input)
 export const updateVariant = (id: string, input: Partial<AdminVariant>) => jsonReq<{ variant: AdminVariant }>(`/admin/api/variants/${enc(id)}`, 'PUT', input)
@@ -71,6 +84,9 @@ export const deleteRelease = (id: string) => jsonReq<void>(`/admin/api/releases/
 export const getProductWebhook = (pid: string) => api<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`)
 export const saveProductWebhook = (pid: string, input: { kind: WebhookKind; url?: string; secret?: string }) => jsonReq<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`, 'PUT', input)
 export const deleteProductWebhook = (pid: string) => jsonReq<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`, 'DELETE')
+export const listShareLinks = async (pid: string): Promise<ShareLink[]> => (await api<{ items: ShareLink[] }>(`/admin/api/products/${enc(pid)}/share-links`)).items || []
+export const createShareLink = (pid: string, input: { days: number; label?: string }) => jsonReq<{ link: ShareLink }>(`/admin/api/products/${enc(pid)}/share-links`, 'POST', input)
+export const deleteShareLink = (pid: string, id: string) => jsonReq<void>(`/admin/api/products/${enc(pid)}/share-links/${enc(id)}`, 'DELETE')
 export const testProductWebhook = (pid: string) => jsonReq<{ sent: boolean }>(`/admin/api/products/${enc(pid)}/webhook/test`, 'POST')
 
 export interface ParseResult { app_name?: string; bundle_id?: string; package_name?: string; version?: string; version_name?: string; build?: string | number; version_code?: number; min_os?: string; platform?: string }
@@ -135,8 +151,23 @@ export const rotateToken = (id: string) => jsonReq<{ token: AccessToken }>(`/adm
 export const getTokenSecret = async (id: string): Promise<string> => (await api<{ token: string }>(`/admin/api/tokens/${enc(id)}/secret`)).token
 export const deleteToken = (id: string) => jsonReq<void>(`/admin/api/tokens/${enc(id)}`, 'DELETE')
 
+export const listSigningSecrets = () => api<{ items: SigningSecret[]; secret_key_configured: boolean }>('/admin/api/signing/secrets')
+/** Stores a signing file, or a short text value such as a password, encrypted on the server. */
+export function putSigningSecret(scope: string, name: string, content: File | string) {
+  const form = new FormData()
+  form.append('scope', scope); form.append('name', name)
+  if (typeof content === 'string') form.append('value', content); else form.append('file', content)
+  return api<SigningSecret>('/admin/api/signing/secrets', { method: 'PUT', body: form })
+}
+export const deleteSigningSecret = (scope: string, name: string) => jsonReq<{ deleted: boolean }>(`/admin/api/signing/secrets?${new URLSearchParams({ scope, name })}`, 'DELETE')
+export const createIOSCertificate = () => jsonReq<{ certificate_id: string; serial_number: string; expires_at: string }>('/admin/api/signing/ios-certificate', 'POST')
+export const getVariantSigning = (id: string) => api<VariantSigning>(`/admin/api/variants/${enc(id)}/signing`)
+export const saveVariantSigning = (id: string, input: { identifier: string; key_alias: string }) => jsonReq<VariantSigning>(`/admin/api/variants/${enc(id)}/signing`, 'PUT', input)
+export const disableVariantSigning = (id: string) => jsonReq<{ enabled: boolean }>(`/admin/api/variants/${enc(id)}/signing`, 'DELETE')
+
 export const getSettings = () => api<SystemSettings>('/admin/api/settings')
 export const updateSettings = (input: Record<string, unknown>) => jsonReq<SystemSettings>('/admin/api/settings', 'PUT', input)
+export const runBackup = () => jsonReq<BackupResult>('/admin/api/backup/run', 'POST')
 export interface AppleStatus { configured: boolean; connected: boolean; message: string }
 export const getAppleStatus = () => api<AppleStatus>('/admin/api/apple/status')
 

@@ -65,6 +65,10 @@ func AppDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "app not found")
 			return
 		}
+		if legacyAppLocked(db, app.ID) {
+			errJSON(c, http.StatusForbidden, "ACCESS_REQUIRED", "this app's install page requires a password or a share link; use /api/products")
+			return
+		}
 		var rels []store.Release
 		_ = db.Where("app_id = ?", app.ID).Order("build desc, created_at desc").Limit(10).Find(&rels).Error
 		selID := c.Query("r")

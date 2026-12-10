@@ -15,39 +15,48 @@ import (
 func trimDomainURL(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
 
 type SystemSettingsResponse struct {
-	PrimaryDomain      string   `json:"primary_domain"`
-	SecondaryDomains   []string `json:"secondary_domains"`
-	Organization       string   `json:"organization"`
-	UpdatedAt          string   `json:"updated_at"`
-	StorageType        string   `json:"storage_type"`
-	UploadDomain       string   `json:"upload_domain,omitempty"`
-	S3Configured       bool     `json:"s3_configured"`
-	S3AccessKeySet     bool     `json:"s3_access_key_set"`
-	S3Endpoint         string   `json:"s3_endpoint,omitempty"`
-	S3Bucket           string   `json:"s3_bucket,omitempty"`
-	S3PublicURL        string   `json:"s3_public_url,omitempty"`
-	AppleConfigured    bool     `json:"apple_configured"`
-	ApplePrivateKeySet bool     `json:"apple_private_key_set"`
-	AppleKeyID         string   `json:"apple_key_id,omitempty"`
-	AppleIssuerID      string   `json:"apple_issuer_id,omitempty"`
-	AppleTeamID        string   `json:"apple_team_id,omitempty"`
+	PrimaryDomain       string     `json:"primary_domain"`
+	SecondaryDomains    []string   `json:"secondary_domains"`
+	Organization        string     `json:"organization"`
+	UpdatedAt           string     `json:"updated_at"`
+	StorageType         string     `json:"storage_type"`
+	UploadDomain        string     `json:"upload_domain,omitempty"`
+	S3Configured        bool       `json:"s3_configured"`
+	S3AccessKeySet      bool       `json:"s3_access_key_set"`
+	S3Endpoint          string     `json:"s3_endpoint,omitempty"`
+	S3Bucket            string     `json:"s3_bucket,omitempty"`
+	S3PublicURL         string     `json:"s3_public_url,omitempty"`
+	AppleConfigured     bool       `json:"apple_configured"`
+	ApplePrivateKeySet  bool       `json:"apple_private_key_set"`
+	AppleKeyID          string     `json:"apple_key_id,omitempty"`
+	AppleIssuerID       string     `json:"apple_issuer_id,omitempty"`
+	AppleTeamID         string     `json:"apple_team_id,omitempty"`
+	BackupEnabled       bool       `json:"backup_enabled"`
+	BackupIntervalHours int        `json:"backup_interval_hours"`
+	BackupKeep          int        `json:"backup_keep"`
+	LastBackupAt        *time.Time `json:"last_backup_at,omitempty"`
+	LastBackupKey       string     `json:"last_backup_key,omitempty"`
+	LastBackupError     string     `json:"last_backup_error,omitempty"`
 }
 
 type SystemSettingsUpdateRequest struct {
-	PrimaryDomain    string   `json:"primary_domain"`
-	SecondaryDomains []string `json:"secondary_domains"`
-	Organization     string   `json:"organization"`
-	StorageType      *string  `json:"storage_type,omitempty"`
-	UploadDomain     *string  `json:"upload_domain,omitempty"`
-	S3Endpoint       *string  `json:"s3_endpoint,omitempty"`
-	S3Bucket         *string  `json:"s3_bucket,omitempty"`
-	S3AccessKey      *string  `json:"s3_access_key,omitempty"`
-	S3SecretKey      *string  `json:"s3_secret_key,omitempty"`
-	S3PublicURL      *string  `json:"s3_public_url,omitempty"`
-	AppleKeyID       string   `json:"apple_key_id,omitempty"`
-	AppleIssuerID    string   `json:"apple_issuer_id,omitempty"`
-	ApplePrivateKey  string   `json:"apple_private_key,omitempty"`
-	AppleTeamID      string   `json:"apple_team_id,omitempty"`
+	PrimaryDomain       string   `json:"primary_domain"`
+	SecondaryDomains    []string `json:"secondary_domains"`
+	Organization        string   `json:"organization"`
+	StorageType         *string  `json:"storage_type,omitempty"`
+	UploadDomain        *string  `json:"upload_domain,omitempty"`
+	S3Endpoint          *string  `json:"s3_endpoint,omitempty"`
+	S3Bucket            *string  `json:"s3_bucket,omitempty"`
+	S3AccessKey         *string  `json:"s3_access_key,omitempty"`
+	S3SecretKey         *string  `json:"s3_secret_key,omitempty"`
+	S3PublicURL         *string  `json:"s3_public_url,omitempty"`
+	AppleKeyID          string   `json:"apple_key_id,omitempty"`
+	AppleIssuerID       string   `json:"apple_issuer_id,omitempty"`
+	ApplePrivateKey     string   `json:"apple_private_key,omitempty"`
+	AppleTeamID         string   `json:"apple_team_id,omitempty"`
+	BackupEnabled       *bool    `json:"backup_enabled,omitempty"`
+	BackupIntervalHours *int     `json:"backup_interval_hours,omitempty"`
+	BackupKeep          *int     `json:"backup_keep,omitempty"`
 }
 
 func buildSettingsResponse(s store.SystemSettings) SystemSettingsResponse {
@@ -58,7 +67,10 @@ func buildSettingsResponse(s store.SystemSettings) SystemSettingsResponse {
 	if sec == nil {
 		sec = []string{}
 	}
+	interval, keep := backupSchedule(s)
 	return SystemSettingsResponse{
+		BackupEnabled: s.BackupEnabled, BackupIntervalHours: int(interval / time.Hour), BackupKeep: keep,
+		LastBackupAt: s.LastBackupAt, LastBackupKey: s.LastBackupKey, LastBackupError: s.LastBackupError,
 		PrimaryDomain: s.PrimaryDomain, SecondaryDomains: sec, Organization: s.Organization,
 		UpdatedAt: s.UpdatedAt.Format(time.RFC3339), StorageType: coalesceFirstNonEmpty(s.StorageType, "local"),
 		UploadDomain: s.UploadDomain, S3Configured: s.S3Endpoint != "" && s.S3Bucket != "" && s.S3AccessKey != "" && s.S3SecretKey != "",
@@ -134,6 +146,27 @@ func UpdateSystemSettings(db *gorm.DB) gin.HandlerFunc {
 			if pair.src != "" {
 				*pair.dst = pair.src
 			}
+		}
+		if req.BackupIntervalHours != nil {
+			if *req.BackupIntervalHours < 1 || *req.BackupIntervalHours > 168 {
+				errJSON(c, http.StatusBadRequest, "INVALID_REQUEST", "backup_interval_hours must be between 1 and 168")
+				return
+			}
+			s.BackupIntervalHours = *req.BackupIntervalHours
+		}
+		if req.BackupKeep != nil {
+			if *req.BackupKeep < 1 || *req.BackupKeep > 365 {
+				errJSON(c, http.StatusBadRequest, "INVALID_REQUEST", "backup_keep must be between 1 and 365")
+				return
+			}
+			s.BackupKeep = *req.BackupKeep
+		}
+		if req.BackupEnabled != nil {
+			s.BackupEnabled = *req.BackupEnabled
+		}
+		if s.BackupEnabled && (s.S3Endpoint == "" || s.S3Bucket == "" || s.S3AccessKey == "" || s.S3SecretKey == "") {
+			errJSON(c, http.StatusBadRequest, "INVALID_REQUEST", errBackupNoS3.Error())
+			return
 		}
 		if db.Save(&s).Error != nil {
 			errJSON(c, http.StatusInternalServerError, "DATABASE_ERROR", "Failed to save settings")

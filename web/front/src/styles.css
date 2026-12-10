@@ -142,3 +142,11 @@ img { max-width: 100%; }
   .m-page--tablet .state-foot { margin-top: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .cta, .app-icon, .icon-btn, .dl-btn, .mob-pill, .sheet-mask, .sheet { transition: none !important; animation: none !important; } .spinner { animation-duration: 2.4s; } }
+.gate-page { max-width: 560px; margin: 0 auto; width: 100%; }
+.gate-form { width: 100%; max-width: 360px; margin-top: 32px; display: flex; flex-direction: column; gap: 12px; }
+.gate-form .cta { margin-top: 4px; }
+.gate-input { width: 100%; height: 54px; padding: 0 20px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--bg-canvas); color: var(--ink-1); font-size: 16px; text-align: center; outline: none; }
+.gate-input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(0, 85, 255, 0.14); }
+.gate-error { margin: 0; font-size: 14px; color: var(--danger); }
+.gate-note { margin: 24px 0 0; font-size: 14px; line-height: 20px; color: var(--ink-2); }
+.gate-form .gate-note { margin: 0; }

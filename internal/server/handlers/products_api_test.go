@@ -300,3 +300,59 @@ func TestLegacyAppRedirectsToProductPage(t *testing.T) {
 		t.Fatalf("expected redirect to product page, got %q", got)
 	}
 }
+
+func TestProductLatestReleasePicksHighestBuildAndFilters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := openProductsAPITestDB(t)
+	p := store.Product{ID: "prd_up", Slug: "up", Name: "Up", Published: true}
+	v := store.Variant{ID: "var_up", ProductID: p.ID, Platform: "android", Arch: "arm64", Published: true}
+	now := time.Now()
+	recs := []any{&p, &v,
+		&store.Release{ID: "rel_5", VariantID: v.ID, Version: "1.5", Build: 5, Channel: "stable", CreatedAt: now.Add(-time.Hour)},
+		&store.Release{ID: "rel_7", VariantID: v.ID, Version: "1.7", Build: 7, Channel: "canary", CreatedAt: now.Add(-2 * time.Hour)},
+	}
+	for _, rec := range recs {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := gin.New()
+	g.GET("/api/products/:productID/latest", ProductLatestRelease(db, config.Default()))
+	get := func(target string) (int, map[string]any) {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+		var env struct {
+			Data map[string]any `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &env)
+		return w.Code, env.Data
+	}
+
+	code, d := get("/api/products/up/latest?platform=android&build=5")
+	if code != http.StatusOK || d["version"] != "1.7" || d["update_available"] != true || d["download_url"] == nil {
+		t.Fatalf("latest: %d %v", code, d)
+	}
+	if _, d = get("/api/products/prd_up/latest?platform=android&channel=stable&build=5"); d["version"] != "1.5" || d["update_available"] != false {
+		t.Fatalf("channel filter: %v", d)
+	}
+	if _, d = get("/api/products/up/latest?platform=android"); d["update_available"] != nil {
+		t.Fatalf("update_available without build: %v", d)
+	}
+	for target, want := range map[string]int{
+		"/api/products/up/latest?platform=ios":              http.StatusNotFound,
+		"/api/products/up/latest?platform=android&arch=x64": http.StatusNotFound,
+		"/api/products/up/latest?platform=beos":             http.StatusBadRequest,
+		"/api/products/up/latest?platform=android&build=x":  http.StatusBadRequest,
+	} {
+		if code, _ := get(target); code != want {
+			t.Errorf("%s: got %d, want %d", target, code, want)
+		}
+	}
+	mode := accessLink
+	if err := updateProductFields(db, &p, adminProductInput{AccessMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	if code, d = get("/api/products/up/latest?platform=android"); code != http.StatusOK || d["download_url"] != nil || d["page_url"] == nil {
+		t.Fatalf("non-public product must omit download_url: %d %v", code, d)
+	}
+}

@@ -157,10 +157,13 @@ func Download(db *gorm.DB) gin.HandlerFunc {
 				errJSON(c, http.StatusNotFound, "NOT_FOUND", "variant not published")
 				return
 			}
+			if !requireFileAccess(c, db, ctx.Product) {
+				return
+			}
 			filename = downloadFilename(ctx.Product, ctx.Variant, rel, ext)
 		} else if rel.AppID != "" {
 			var app store.App
-			if db.Where("id = ?", rel.AppID).First(&app).Error != nil || !app.Published {
+			if db.Where("id = ?", rel.AppID).First(&app).Error != nil || !app.Published || legacyAppLocked(db, app.ID) {
 				errJSON(c, http.StatusNotFound, "NOT_FOUND", "app not published")
 				return
 			}
