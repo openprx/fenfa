@@ -18,6 +18,7 @@ export function App() {
   const [loading, setLoading] = useState(false)
   // Personal tokens only manage their products; device, settings, and token pages need an admin token.
   const [isAdmin, setIsAdmin] = useState(false)
+  const [who, setWho] = useState('')
 
   const reload = useCallback(async () => {
     if (!getToken()) return
@@ -26,12 +27,17 @@ export function App() {
   }, [])
 
   useEffect(() => { if (authed) void reload().catch(() => undefined) }, [authed, reload])
-  useEffect(() => { if (authed) whoAmI().then((w) => setIsAdmin(w.scope === 'admin')).catch(() => setIsAdmin(false)) }, [authed])
   useEffect(() => {
-    const onErr = () => { clearToken(); setAuthed(false); setProducts([]); setNotice('登录已失效，请重新输入 Token。') }
+    if (!authed) return
+    whoAmI().then((w) => { setIsAdmin(w.scope === 'admin'); setWho(w.scope === 'admin' ? '管理员' : `个人 Token · ${w.name || ''}`) })
+      .catch(() => { setIsAdmin(false); setWho('') })
+  }, [authed])
+  const logout = useCallback((notice: string) => { clearToken(); setAuthed(false); setProducts([]); setIsAdmin(false); setWho(''); setNotice(notice) }, [])
+  useEffect(() => {
+    const onErr = () => logout('登录已失效，请重新输入 Token。')
     window.addEventListener(AUTH_ERROR_EVENT, onErr)
     return () => window.removeEventListener(AUTH_ERROR_EVENT, onErr)
-  }, [])
+  }, [logout])
   useEffect(() => { document.title = 'Fenfa 管理后台' }, [])
 
   const installHref = useMemo(() => {
@@ -65,6 +71,10 @@ export function App() {
           {installHref ? (
             <a className="admin-open" href={installHref} target="_blank" rel="noreferrer">打开安装页 ↗</a>
           ) : <span className="admin-open admin-open--muted">打开安装页 ↗</span>}
+          <div className="admin-user">
+            {who ? <span className="admin-who">{who}</span> : null}
+            <button type="button" className="text-btn" onClick={() => logout('')}>退出登录</button>
+          </div>
         </header>
         <main className="admin-main">
           {route.name === 'product' ? (

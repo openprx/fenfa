@@ -15,6 +15,8 @@ a { color: var(--accent-ink); }
 .admin-nav-link:hover, .admin-open:hover, .back-link:hover, .text-btn:hover { color: var(--ink-1); }
 .admin-nav-link--on { color: var(--ink-1); font-weight: 620; }
 .admin-open--muted { color: var(--ink-3); cursor: default; }
+.admin-user { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.admin-who { font-size: 13px; color: var(--ink-3); max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 .admin-main { max-width: 1120px; margin: 0 auto; padding: 40px 36px 72px; display: flex; flex-direction: column; gap: 28px; }
 .page-head, .wb-platform-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .page-title { margin: 0; font-size: 28px; line-height: 34px; font-weight: 680; letter-spacing: -0.03em; }
@@ -189,7 +191,7 @@ a { color: var(--accent-ink); }
   .event-row { grid-template-columns: 1fr 64px; gap: 8px 12px; padding: 12px 0; } .event-target { grid-column: 1 / -1; } .event-ip, .event-ua { display: none; }
   .version-row, .device-row { align-items: flex-start; flex-direction: column; gap: 10px; } .version-tail { gap: 18px; } .device-right { width: 100%; justify-content: space-between; }
 }
-@media (max-width: 680px) { .admin-open { display: none; } .search, .toolbar, .toolbar-group, .wb-actions { width: 100%; } .toolbar-group { flex-wrap: wrap; } .seg { overflow-x: auto; max-width: 100%; } .field-row { grid-template-columns: 1fr; } .page-title { font-size: 24px; line-height: 30px; } .wb-actions .btn { flex: 1; } .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } }
+@media (max-width: 680px) { .admin-open, .admin-who { display: none; } .admin-user { margin-left: auto; } .search, .toolbar, .toolbar-group, .wb-actions { width: 100%; } .toolbar-group { flex-wrap: wrap; } .seg { overflow-x: auto; max-width: 100%; } .field-row { grid-template-columns: 1fr; } .page-title { font-size: 24px; line-height: 30px; } .wb-actions .btn { flex: 1; } .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } }
 @media (prefers-reduced-motion: reduce) { .btn, .prod-card, .drop-zone, .track-fill, .toast, .modal-mask { transition: none !important; animation: none !important; } }
 .token-row { min-height: 70px; padding: 14px 0; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .token-who { min-width: 0; flex-shrink: 0; }
