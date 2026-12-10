@@ -111,8 +111,8 @@ func safeContentDisposition(filename string) string {
 	return "attachment"
 }
 
-// downloadFilename names a download "<product>-<version>-<build>-<platform>-<arch><ext>",
-// e.g. iSlate-Canary-0.2.0-65-macOS-arm64.dmg, whatever the uploaded file was called.
+// downloadFilename names a download "<product>-<version>(<build>)-<platform>-<arch><ext>",
+// e.g. iSlate-Canary-0.2.0(65)-macOS-arm64.dmg, whatever the uploaded file was called.
 // A non-ASCII product name falls back to the slug: some in-app browsers ignore
 // the RFC 5987 filename* that a non-ASCII name needs and save as "rel_xxx".
 func downloadFilename(p store.Product, v store.Variant, r store.Release, ext string) string {
@@ -120,11 +120,12 @@ func downloadFilename(p store.Product, v store.Variant, r store.Release, ext str
 	if strings.IndexFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) >= 0 {
 		name = ""
 	}
-	parts := []string{coalesceFirstNonEmpty(name, filenamePart(p.Slug)), filenamePart(r.Version)}
+	version := filenamePart(r.Version)
 	if r.Build > 0 {
-		parts = append(parts, strconv.FormatInt(r.Build, 10))
+		version += "(" + strconv.FormatInt(r.Build, 10) + ")"
 	}
-	parts = append(parts, coalesceFirstNonEmpty(platformNames[v.Platform], filenamePart(v.Platform)), filenamePart(v.Arch))
+	parts := []string{coalesceFirstNonEmpty(name, filenamePart(p.Slug)), version,
+		coalesceFirstNonEmpty(platformNames[v.Platform], filenamePart(v.Platform)), filenamePart(v.Arch)}
 	kept := parts[:0]
 	for _, s := range parts {
 		if s != "" {
