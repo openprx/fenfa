@@ -20,7 +20,7 @@ type principalKey struct{}
 // Requests must target the primary domain, a configured secondary domain, or
 // loopback; reverse proxies must forward the original Host header.
 func mcpHTTPHandler(db *gorm.DB, cfg *config.Config) http.Handler {
-	adminSrv := handlers.NewMCPServer(db, cfg, &middleware.Principal{Admin: true, Upload: true})
+	adminSrv := handlers.NewMCPServer(db, cfg, &middleware.Principal{Admin: true})
 	transport := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		p := r.Context().Value(principalKey{}).(*middleware.Principal)
 		if p.Admin {
@@ -71,10 +71,6 @@ func mcpHTTPHandler(db *gorm.DB, cfg *config.Config) http.Handler {
 		if p == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="fenfa"`)
 			http.Error(w, "valid Fenfa credentials required", http.StatusUnauthorized)
-			return
-		}
-		if p.Scope() == "upload" {
-			http.Error(w, "admin or personal access token required", http.StatusForbidden)
 			return
 		}
 		transport.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))

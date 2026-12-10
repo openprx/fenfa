@@ -31,7 +31,6 @@ func newRouterContractEngine(t *testing.T) *gin.Engine {
 	cfg.Server.PrimaryDomain = "https://ota.example.com"
 	cfg.Server.MCPEnabled = true
 	cfg.Auth.AdminTokens = []string{"admin-secret"}
-	cfg.Auth.UploadTokens = []string{"upload-secret"}
 
 	g := gin.New()
 	server.RegisterRoutes(g, db, cfg)
@@ -76,7 +75,7 @@ func TestRouterAuthBoundariesForAllRegisteredRoutes(t *testing.T) {
 
 		switch {
 		case strings.HasPrefix(r.Path, "/admin/api/") || strings.HasPrefix(r.Path, "/admin/exports/"):
-			// Admin routes must reject unauthenticated requests (401) and upload-only tokens (403).
+			// Admin routes must reject unauthenticated requests (401) and unknown tokens (403).
 			reqNoAuth := httptest.NewRequest(r.Method, path, nil)
 			recNoAuth := httptest.NewRecorder()
 			g.ServeHTTP(recNoAuth, reqNoAuth)
@@ -91,7 +90,7 @@ func TestRouterAuthBoundariesForAllRegisteredRoutes(t *testing.T) {
 			recUpload := httptest.NewRecorder()
 			g.ServeHTTP(recUpload, reqUpload)
 			if recUpload.Code != http.StatusForbidden {
-				t.Errorf("%s %s with upload token: got %d, want 403", r.Method, r.Path, recUpload.Code)
+				t.Errorf("%s %s with unknown token: got %d, want 403", r.Method, r.Path, recUpload.Code)
 			} else {
 				assertErrorEnvelope(t, recUpload.Body.Bytes(), "FORBIDDEN")
 			}
@@ -116,13 +115,13 @@ func TestRouterAuthBoundariesForAllRegisteredRoutes(t *testing.T) {
 				assertErrorEnvelope(t, recBad.Body.Bytes(), "FORBIDDEN")
 			}
 
-			// Upload token must pass auth middleware (status != 401/403).
-			reqUpload := httptest.NewRequest(r.Method, path, nil)
-			reqUpload.Header.Set("X-Auth-Token", "upload-secret")
-			recUpload := httptest.NewRecorder()
-			g.ServeHTTP(recUpload, reqUpload)
-			if recUpload.Code == http.StatusUnauthorized || recUpload.Code == http.StatusForbidden {
-				t.Errorf("%s %s rejected valid upload token with %d", r.Method, r.Path, recUpload.Code)
+			// Admin token must pass auth middleware (status != 401/403).
+			reqAdmin := httptest.NewRequest(r.Method, path, nil)
+			reqAdmin.Header.Set("X-Auth-Token", "admin-secret")
+			recAdmin := httptest.NewRecorder()
+			g.ServeHTTP(recAdmin, reqAdmin)
+			if recAdmin.Code == http.StatusUnauthorized || recAdmin.Code == http.StatusForbidden {
+				t.Errorf("%s %s rejected valid admin token with %d", r.Method, r.Path, recAdmin.Code)
 			}
 
 		case r.Path == "/mcp":
@@ -137,8 +136,8 @@ func TestRouterAuthBoundariesForAllRegisteredRoutes(t *testing.T) {
 			reqUpload.Header.Set("Authorization", "Bearer upload-secret")
 			recUpload := httptest.NewRecorder()
 			g.ServeHTTP(recUpload, reqUpload)
-			if recUpload.Code != http.StatusForbidden {
-				t.Errorf("%s /mcp with upload token: got %d, want 403", r.Method, recUpload.Code)
+			if recUpload.Code != http.StatusUnauthorized {
+				t.Errorf("%s /mcp with unknown token: got %d, want 401", r.Method, recUpload.Code)
 			}
 
 			reqBadOrigin := httptest.NewRequest(r.Method, "https://ota.example.com/mcp", nil)

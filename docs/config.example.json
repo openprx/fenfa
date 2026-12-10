@@ -16,7 +16,6 @@
     "signing_dir": ""
   },
   "auth": {
-    "upload_tokens": [],
     "admin_tokens": []
   }
 }

@@ -30,8 +30,7 @@ type Config struct {
 		SecretKey []byte `json:"-"`
 	} `json:"server"`
 	Auth struct {
-		UploadTokens []string `json:"upload_tokens"`
-		AdminTokens  []string `json:"admin_tokens"`
+		AdminTokens []string `json:"admin_tokens"`
 	} `json:"auth"`
 }
 
@@ -78,12 +77,10 @@ func Load(path string) (*Config, error) {
 	if len(c.Auth.AdminTokens) == 0 {
 		return nil, errors.New("configure FENFA_ADMIN_TOKEN or auth.admin_tokens before starting the server")
 	}
-	for _, group := range [][]string{c.Auth.AdminTokens, c.Auth.UploadTokens} {
-		for _, token := range group {
-			switch strings.TrimSpace(token) {
-			case "", "dev-admin-token", "dev-upload-token", "change-me":
-				return nil, errors.New("server credentials contain an empty or example token; provide your own token")
-			}
+	for _, token := range c.Auth.AdminTokens {
+		switch strings.TrimSpace(token) {
+		case "", "dev-admin-token", "dev-upload-token", "change-me":
+			return nil, errors.New("server credentials contain an empty or example token; provide your own token")
 		}
 	}
 	return c, nil
@@ -106,9 +103,6 @@ func applyEnv(c *Config) error {
 	}
 	if v := os.Getenv("FENFA_ADMIN_TOKEN"); v != "" {
 		c.Auth.AdminTokens = []string{v}
-	}
-	if v := os.Getenv("FENFA_UPLOAD_TOKEN"); v != "" {
-		c.Auth.UploadTokens = []string{v}
 	}
 	if v := os.Getenv("FENFA_MCP_ENABLED"); v != "" {
 		enabled, err := strconv.ParseBool(v)

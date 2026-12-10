@@ -37,7 +37,6 @@ func TestPersonalTokensScopeRESTAndMCP(t *testing.T) {
 	t.Cleanup(ts.Close)
 	cfg := config.Default()
 	cfg.Auth.AdminTokens = []string{"test-admin"}
-	cfg.Auth.UploadTokens = []string{"test-upload"}
 	cfg.Server.MCPEnabled = true
 	cfg.Server.PrimaryDomain = "http://" + ts.Listener.Addr().String()
 	cfg.Server.SecondaryDomains = []string{"https://alt.example"}
@@ -64,7 +63,7 @@ func TestPersonalTokensScopeRESTAndMCP(t *testing.T) {
 
 	// Token management is admin-only; the plaintext is returned once and only its hash is stored.
 	if code, _ := rest(http.MethodPost, "/admin/api/tokens", "test-upload", `{"name":"x"}`); code != http.StatusForbidden {
-		t.Fatalf("upload token managed tokens: HTTP %d", code)
+		t.Fatalf("unknown token managed tokens: HTTP %d", code)
 	}
 	if code, _ := rest(http.MethodPost, "/admin/api/tokens", "test-admin", `{"name":"Ann","product_ids":["missing"]}`); code != http.StatusBadRequest {
 		t.Fatalf("unknown product accepted: HTTP %d", code)

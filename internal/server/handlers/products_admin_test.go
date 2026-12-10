@@ -301,7 +301,6 @@ func TestWhoAmIHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{}
 	cfg.Auth.AdminTokens = []string{"adm-secret"}
-	cfg.Auth.UploadTokens = []string{"up-secret"}
 
 	for _, tc := range []struct {
 		name      string
@@ -309,7 +308,6 @@ func TestWhoAmIHandler(t *testing.T) {
 		wantScope string
 	}{
 		{name: "admin token", token: "adm-secret", wantScope: "admin"},
-		{name: "upload token", token: "up-secret", wantScope: "upload"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
@@ -317,7 +315,7 @@ func TestWhoAmIHandler(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/whoami", nil)
 			req.Header.Set("X-Auth-Token", tc.token)
 			c.Request = req
-			middleware.RequirePrincipal(cfg, nil, true)(c)
+			middleware.RequirePrincipal(cfg, nil)(c)
 			WhoAmI()(c)
 			if rr.Code != http.StatusOK {
 				t.Fatalf("expected 200, got %d body=%s", rr.Code, rr.Body.String())

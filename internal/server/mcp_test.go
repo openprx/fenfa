@@ -39,7 +39,6 @@ func TestMCPProductWorkflow(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Auth.AdminTokens = []string{"test-admin"}
-	cfg.Auth.UploadTokens = []string{"test-upload"}
 	disabled := gin.New()
 	server.RegisterRoutes(disabled, db, cfg)
 	w := httptest.NewRecorder()
@@ -150,7 +149,7 @@ func TestMCPProductWorkflow(t *testing.T) {
 		want                int
 	}{
 		{"missing token", "", "", http.StatusUnauthorized},
-		{"upload scope", "test-upload", "", http.StatusForbidden},
+		{"unknown token", "test-upload", "", http.StatusUnauthorized},
 		{"foreign origin", "test-admin", "https://other.invalid", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

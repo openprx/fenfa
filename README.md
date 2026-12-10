@@ -14,7 +14,7 @@ Fenfa (分发) is a self-hosted multi-platform distribution platform for iOS, An
 ```bash
 docker build -t fenfa-server:local .
 docker run -d --name fenfa --restart=unless-stopped -p 127.0.0.1:8000:8000 \
-  -e FENFA_ADMIN_TOKEN -e FENFA_UPLOAD_TOKEN -e FENFA_PRIMARY_DOMAIN \
+  -e FENFA_ADMIN_TOKEN -e FENFA_PRIMARY_DOMAIN \
   -v fenfa-data:/data -v fenfa-uploads:/app/uploads fenfa-server:local
 ```
 
@@ -33,7 +33,7 @@ fenfa skill install --target agents && fenfa schema
 
 ### Remote MCP
 
-Set `-e FENFA_MCP_ENABLED=true` (or `server.mcp_enabled`) and `FENFA_PRIMARY_DOMAIN`, then connect Streamable HTTP to `/mcp` with `Authorization: Bearer <admin or personal token>`. Upload tokens cannot use MCP.
+Set `-e FENFA_MCP_ENABLED=true` (or `server.mcp_enabled`) and `FENFA_PRIMARY_DOMAIN`, then connect Streamable HTTP to `/mcp` with `Authorization: Bearer <admin or personal token>`.
 
 - Tools: `fenfa_list_products`, `fenfa_inspect_product`, `fenfa_create_product`, `fenfa_ensure_variant`, `fenfa_update_product`, `fenfa_update_variant`, `fenfa_update_release`, `fenfa_publish_product`, `fenfa_unpublish_product`, `fenfa_delete_product`, `fenfa_delete_variant`, `fenfa_delete_release`; admin tokens also get `fenfa_list_events` and `fenfa_list_devices`. Delete tools require `confirm` to repeat the resource's exact ID.
 - Resource `fenfa://skill` (the Agent Skill) and prompt `fenfa_release_workflow`.
@@ -50,7 +50,7 @@ Admins, and personal tokens for their own products, can attach one webhook to ea
 
 ## Configuration & Architecture
 
-See [`docs/config.example.json`](docs/config.example.json), [`internal/server/router.go`](internal/server/router.go), and `fenfa schema`. Key env vars: `FENFA_PORT`, `FENFA_DATA_DIR`, `FENFA_PRIMARY_DOMAIN`, `FENFA_MCP_ENABLED`, `FENFA_ADMIN_TOKEN`, `FENFA_UPLOAD_TOKEN`, `FENFA_SIGNING_DIR` (see [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)), `FENFA_SECRET_KEY` (32 random bytes in base64, `openssl rand -base64 32`; encrypts signing secrets managed under `/admin/api/signing/secrets`, which take precedence over `FENFA_SIGNING_DIR`; `POST /admin/api/signing/ios-certificate` requests an Apple Distribution certificate with the App Store Connect key from system settings and stores it there, using one of the team's limited certificate slots).
+See [`docs/config.example.json`](docs/config.example.json), [`internal/server/router.go`](internal/server/router.go), and `fenfa schema`. Key env vars: `FENFA_PORT`, `FENFA_DATA_DIR`, `FENFA_PRIMARY_DOMAIN`, `FENFA_MCP_ENABLED`, `FENFA_ADMIN_TOKEN`, `FENFA_SIGNING_DIR` (see [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)), `FENFA_SECRET_KEY` (32 random bytes in base64, `openssl rand -base64 32`; encrypts signing secrets managed under `/admin/api/signing/secrets`, which take precedence over `FENFA_SIGNING_DIR`; `POST /admin/api/signing/ios-certificate` requests an Apple Distribution certificate with the App Store Connect key from system settings and stores it there, using one of the team's limited certificate slots).
 
 - `cmd/fenfa`, `internal/cli`, `internal/client` — standalone pure-Go CLI & HTTP SDK
 - `cmd/server`, `internal/server`, `internal/store`, `internal/web` — Gin server, SQLite/GORM, embedded UI

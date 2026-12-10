@@ -52,8 +52,8 @@ func parseUploadFormTarget(c *gin.Context, db *gorm.DB) (uploadTarget, *multipar
 		return uploadTarget{}, nil, "", false
 	}
 	target, err := loadUploadTarget(db, vid)
-	// Configured upload tokens may target any variant; personal tokens only their products.
-	if p := middleware.PrincipalFrom(c); err == nil && p.TokenID != "" && !p.CanAccessProduct(target.Product.ID) {
+	// Admin tokens may target any variant; personal tokens only their products.
+	if err == nil && !middleware.PrincipalFrom(c).CanAccessProduct(target.Product.ID) {
 		err = errors.New("variant not found")
 	}
 	if err != nil {

@@ -92,7 +92,6 @@ func startTestFenfaServer(t *testing.T) (*httptest.Server, string) {
 	cfg.Server.DataDir = filepath.Join(workDir, "data")
 	cfg.Server.Organization = "Test Org"
 	cfg.Auth.AdminTokens = []string{"test-admin-token"}
-	cfg.Auth.UploadTokens = []string{"test-upload-token"}
 
 	g := gin.New()
 	server.RegisterRoutes(g, db, cfg)
@@ -451,9 +450,9 @@ func TestReleaseUpdateCLI(t *testing.T) {
 	if code, _, _, _ := runCLI(t, "", "release", "update", "rel_missing", "--channel", "x"); code != client.ExitNotFound {
 		t.Errorf("missing release: exit %d, want %d", code, client.ExitNotFound)
 	}
-	t.Setenv("FENFA_TOKEN", "test-upload-token")
+	t.Setenv("FENFA_TOKEN", "test-unknown-token")
 	if code, _, _, _ := runCLI(t, "", "release", "update", releaseID, "--channel", "x"); code != client.ExitAuth {
-		t.Errorf("upload token: exit %d, want %d", code, client.ExitAuth)
+		t.Errorf("unknown token: exit %d, want %d", code, client.ExitAuth)
 	}
 
 	code, env, _, _ = runCLI(t, "", "schema")

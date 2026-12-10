@@ -45,7 +45,7 @@ func (a *App) runSchema(_ []string) error {
 		"global_flags": []map[string]any{
 			{"name": "--json", "short": "-j", "type": "bool", "description": "Emit deterministic JSON envelope {\"ok\": true, \"data\": ...}"},
 			{"name": "--server", "alias": "--url", "env": "FENFA_SERVER|FENFA_URL", "type": "string", "description": "Fenfa server base URL"},
-			{"name": "--token", "env": "FENFA_TOKEN", "type": "string", "description": "Admin, upload, or personal (ffp_...) auth token"},
+			{"name": "--token", "env": "FENFA_TOKEN", "type": "string", "description": "Admin or personal (ffp_...) auth token"},
 			{"name": "--upload-server", "env": "FENFA_UPLOAD_URL", "type": "string", "description": "Separate upload domain override"},
 			{"name": "--profile", "env": "FENFA_PROFILE", "type": "string", "description": "Named profile from ~/.config/fenfa/config.json"},
 			{"name": "--config", "env": "FENFA_CONFIG", "type": "string", "description": "Path to CLI config file"},

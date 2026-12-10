@@ -7,7 +7,6 @@ import (
 
 func TestLoadRejectsUnsafeStartupConfiguration(t *testing.T) {
 	t.Chdir(t.TempDir())
-	t.Setenv("FENFA_UPLOAD_TOKEN", "")
 	t.Setenv("FENFA_ADMIN_TOKEN", "")
 	if _, err := Load(""); err == nil {
 		t.Fatal("accepted missing credentials")

@@ -65,7 +65,7 @@ func spaOrProxy(proxyBase string, root fs.FS, keepPath bool) gin.HandlerFunc {
 
 func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	g.GET("/healthz", handlers.Healthz(db))
-	g.GET("/api/whoami", middleware.RequirePrincipal(cfg, db, true), handlers.WhoAmI())
+	g.GET("/api/whoami", middleware.RequirePrincipal(cfg, db), handlers.WhoAmI())
 	if cfg.Server.MCPEnabled {
 		mcpHandler := gin.WrapH(mcpHTTPHandler(db, cfg))
 		g.POST("/mcp", mcpHandler)
@@ -105,15 +105,15 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	})
 	noContent := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 	upload.OPTIONS("/upload", noContent)
-	upload.POST("/upload", middleware.RequirePrincipal(cfg, db, true), handlers.Upload(db, cfg))
+	upload.POST("/upload", middleware.RequirePrincipal(cfg, db), handlers.Upload(db, cfg))
 	upload.OPTIONS("/smart-upload", noContent)
-	upload.POST("/smart-upload", middleware.RequirePrincipal(cfg, db, true), handlers.SmartUpload(db, cfg))
+	upload.POST("/smart-upload", middleware.RequirePrincipal(cfg, db), handlers.SmartUpload(db, cfg))
 	upload.OPTIONS("/admin/api/parse-app", noContent)
-	upload.POST("/admin/api/parse-app", middleware.RequirePrincipal(cfg, db, false), handlers.ParseAppInfo())
+	upload.POST("/admin/api/parse-app", middleware.RequirePrincipal(cfg, db), handlers.ParseAppInfo())
 
 	// Admin tokens and personal tokens; personal tokens only reach granted products.
 	member := g.Group("/admin/api")
-	member.Use(middleware.RequirePrincipal(cfg, db, false))
+	member.Use(middleware.RequirePrincipal(cfg, db))
 	owned := handlers.RequireProductAccess(db)
 	member.GET("/variants", handlers.AdminListVariants(db))
 	member.GET("/products", handlers.AdminListProducts(db))
@@ -135,7 +135,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 
 	// Configured admin tokens only.
 	admin := g.Group("/admin")
-	admin.Use(middleware.RequireToken(cfg, "admin"))
+	admin.Use(middleware.RequireAdmin(cfg))
 	admin.GET("/api/tokens", handlers.AdminListAccessTokens(db))
 	admin.POST("/api/tokens", handlers.AdminCreateAccessToken(db, cfg))
 	admin.PUT("/api/tokens/:tokenID", handlers.AdminUpdateAccessToken(db))
