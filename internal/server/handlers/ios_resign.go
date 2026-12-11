@@ -4,15 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/openprx/fenfa/internal/config"
+	s3client "github.com/openprx/fenfa/internal/s3"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -102,16 +106,36 @@ func resignForNewDevices(db *gorm.DB, cfg *config.Config, udids []string) int {
 // resignIOSRelease signs a copy of the stored IPA with the variant's policy,
 // then swaps it in and updates the release's hash, size, and profile together.
 func resignIOSRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, rel store.Release) error {
-	if strings.HasPrefix(rel.StoragePath, "s3://") {
-		return errors.New("re-signing builds stored in S3 is not supported; upload a new build")
-	}
+	settings, _ := getCachedSettings(db)
 	src := filepath.FromSlash(rel.StoragePath)
 	tmp := filepath.Join(filepath.Dir(src), ".resign-"+filepath.Base(src))
-	if err := copyFile(src, tmp); err != nil {
+	var cloud *s3client.Client
+	oldKey, storedInS3 := strings.CutPrefix(rel.StoragePath, "s3://")
+	if storedInS3 {
+		if !cfg.Server.PrivateS3 {
+			return errors.New("re-signing builds stored in S3 requires private S3 distribution; upload a new build")
+		}
+		var err error
+		cloud, err = privateS3Client(settings)
+		if err != nil {
+			return err
+		}
+		s3Ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		ctx = s3Ctx
+		dir, err := os.MkdirTemp("", "fenfa-resign-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		tmp = filepath.Join(dir, "release.ipa")
+		if err := stageS3IPA(ctx, cloud, oldKey, tmp); err != nil {
+			return err
+		}
+	} else if err := copyFile(src, tmp); err != nil {
 		return errors.New("could not copy the stored IPA")
 	}
 	defer os.Remove(tmp)
-	settings, _ := getCachedSettings(db)
 	if _, _, err := prepareSignedRelease(ctx, db, cfg, rel.VariantID, "ios", tmp, settings); err != nil {
 		return err
 	}
@@ -123,12 +147,62 @@ func resignIOSRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, rel 
 		return errors.New("the build is not an Ad Hoc build Fenfa can re-sign; upload a new build")
 	}
 	profile := readProvisioningProfile(rel.ID, tmp)
+	updates := map[string]any{"sha256": sha, "size_bytes": size}
+	var newKey string
+	if cloud != nil {
+		newKey = path.Join("uploads", "resigned", rel.ID, randHexN(16)+".ipa")
+		file, err := os.Open(tmp)
+		if err != nil {
+			return err
+		}
+		err = cloud.Upload(ctx, newKey, file, contentTypeForExt(".ipa"))
+		file.Close()
+		if err != nil {
+			return err
+		}
+		updates["storage_path"] = "s3://" + newKey
+	}
+	err = saveResignedRelease(db, rel, updates, profile, func() error {
+		if cloud != nil {
+			return nil
+		}
+		return os.Rename(tmp, src)
+	})
+	if cloud != nil {
+		removeKey := oldKey
+		if err != nil {
+			removeKey = newKey
+		}
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if cleanupErr := cloud.Delete(cleanup, removeKey); cleanupErr != nil {
+			log.Printf("[resign] release %s: delete superseded S3 object: %v", rel.ID, cleanupErr)
+		}
+	}
+	return err
+}
+
+func stageS3IPA(ctx context.Context, cloud *s3client.Client, key, filename string) error {
+	body, err := cloud.Download(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	file, err := os.Create(filename)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, body)
+	return errors.Join(err, file.Close())
+}
+
+func saveResignedRelease(db *gorm.DB, rel store.Release, updates map[string]any, profile *store.ProvisioningProfile, swap func() error) error {
 	if dc := cacheFor(db); dc != nil {
 		dc.writeMu.Lock()
 		defer dc.writeMu.Unlock()
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&store.Release{}).Where("id = ? AND sha256 = ?", rel.ID, rel.SHA256).Updates(map[string]any{"sha256": sha, "size_bytes": size})
+		res := tx.Model(&store.Release{}).Where("id = ? AND sha256 = ? AND storage_path = ?", rel.ID, rel.SHA256, rel.StoragePath).Updates(updates)
 		if res.Error != nil {
 			return res.Error
 		}
@@ -144,6 +218,6 @@ func resignIOSRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, rel 
 			}
 		}
 		// Inside the transaction, so a failed swap leaves the record as it was.
-		return os.Rename(tmp, src)
+		return swap()
 	})
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AppIcon } from './AppIcon'
 import { useQrCode } from '../hooks'
-import { copyText, postEvent, triggerDownload } from '../lib/api'
+import { copyText, lanLink, postEvent, probeLAN, triggerDownload } from '../lib/api'
 import { archLabel, isAppleSiliconArch, isIntelArch, pickVariant, variantMatchesArch, type ClientInfo } from '../lib/platform'
 import { changelogLines, extLabel, formatReleaseTime, isProfileExpired, joinClasses, platformLabel, releaseLabel, releaseSize, requirementsLabel } from '../lib/format'
 import type { Platform, ProductPayload, ReleaseItem, VariantItem } from '../types'
@@ -77,7 +77,16 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
   const iosQr = useQrCode(iosUrl, 96)
   const androidQr = useQrCode(androidVariant ? makeLink(androidRel, 'android') : '', 96)
   const track = (v: VariantItem, r: ReleaseItem | null, href: string) => { if (r) postEvent('click', v.id, r.id, { product_id: data.product.id, platform: v.platform, href, path: window.location.pathname }) }
-  const download = (v: VariantItem, r: ReleaseItem | null, key: string) => { if (r?.actions.download) { track(v, r, r.actions.download); setDownloaded(key); triggerDownload(r.actions.download) } }
+  const [lanAttempt, setLANAttempt] = useState('')
+  const download = async (v: VariantItem, r: ReleaseItem | null, key: string) => {
+    const href = r?.actions.download
+    if (!href) return
+    const ticket = r.lan_cache && lanAttempt !== r.id ? await probeLAN(href) : ''
+    track(v, r, href)
+    setLANAttempt(ticket ? r.id : '')
+    setDownloaded(key)
+    triggerDownload(lanLink(href, ticket))
+  }
 
   return (
     <div className="d-page">
@@ -111,7 +120,7 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
                       return (
                         <button key={v.id} type="button" onClick={() => download(v, rel, key)} className={joinClasses('dl-btn', done && 'dl-btn--done', !done && rec?.id === v.id && 'dl-btn--rec')}>
                           <span className="dl-left"><span aria-hidden="true">{done ? '✓' : '↓'}</span><span>{downloadNameLabel(platform, v)} <span className="dl-ext">{[extLabel(v, rel), releaseLabel(rel)].filter(Boolean).join(' · ')}</span>{rel?.notarized ? <span className="dl-ext"> · 已公证</span> : null}</span></span>
-                          <span className="dl-size">{done ? '已开始下载' : releaseSize(rel)}</span>
+                          <span className="dl-size">{done ? (lanAttempt === rel?.id ? '改用公网' : '已开始下载') : releaseSize(rel)}</span>
                         </button>
                       )
                     })}
@@ -137,7 +146,7 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
               <MobileCard
                 title="Android" sizeText={releaseSize(androidRel)} qr={androidQr} qrAlt="Android 扫码安装二维码"
                 req={[requirementsLabel('android', androidVariant.min_os, androidRel?.min_os, undefined, androidVariant.arch), releaseLabel(androidRel)].filter(Boolean).join(' · ')}
-                action={<button type="button" className={joinClasses('mob-pill', downloaded === 'android' && 'mob-pill--done')} onClick={() => download(androidVariant, androidRel, 'android')}><span aria-hidden="true">{downloaded === 'android' ? '✓' : '↓'}</span><span>{downloaded === 'android' ? '已开始下载' : '下载 .apk'}</span></button>}
+                action={<button type="button" className={joinClasses('mob-pill', downloaded === 'android' && 'mob-pill--done')} onClick={() => download(androidVariant, androidRel, 'android')}><span aria-hidden="true">{downloaded === 'android' ? '✓' : '↓'}</span><span>{downloaded === 'android' ? (lanAttempt === androidRel?.id ? '改用公网' : '已开始下载') : '下载 .apk'}</span></button>}
               />
             ) : null}
           </div>

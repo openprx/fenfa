@@ -51,6 +51,36 @@ export function triggerDownload(href: string) {
   a.href = href; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove()
 }
 
+export function lanLink(href: string, ticket: string): string {
+  if (!ticket) return href
+  const url = new URL(href, window.location.origin)
+  url.searchParams.set('lan', ticket)
+  return url.href
+}
+
+export async function probeLAN(href: string, signal?: AbortSignal): Promise<string> {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  signal?.addEventListener('abort', abort, { once: true })
+  const timer = window.setTimeout(abort, 2000)
+  try {
+    const route = new URL(href, window.location.origin)
+    if (route.origin !== window.location.origin || signal?.aborted) return ''
+    const init = { cache: 'no-store', redirect: 'error', signal: controller.signal } as const
+    const candidate = await fetch(lanLink(route.href, 'probe'), init)
+    if (candidate.status !== 200) return ''
+    const { data } = await candidate.json() as ApiEnvelope<{ url: string; sha256: string; ticket: string }>
+    if (!data?.url || !data.sha256 || !data.ticket) return ''
+    const response = await fetch(data.url, { ...init, method: 'HEAD', credentials: 'omit', referrerPolicy: 'no-referrer' })
+    return response.ok && response.headers.get('X-Fenfa-SHA256') === data.sha256 ? data.ticket : ''
+  } catch {
+    return ''
+  } finally {
+    window.clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
 export function readNonceCookie(): string {
   const m = document.cookie.match(/(?:^|;\s*)udid_nonce=([^;]+)/)
   return m ? decodeURIComponent(m[1]) : ''

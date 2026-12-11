@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -80,6 +81,11 @@ func IOSManifest(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		dl := resolvePublicDomains(c, db, cfg).DownloadBase + "/d/" + cm.relID
+		lan := c.Query("lan")
+		if cfg.Server.LANCache.Origin != "" && len(lan) > 0 && len(lan) <= 96 && lan != "probe" {
+			dl += "?lan=" + url.QueryEscape(lan)
+			c.Header("Cache-Control", "private, no-store")
+		}
 		if cm.locked {
 			// iOS fetches the IPA without cookies: sign its URL for this visitor.
 			var p store.Product
@@ -103,6 +109,10 @@ func IOSManifest(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			}
 			c.Header("Cache-Control", "no-store")
 			c.Data(http.StatusOK, "application/xml", []byte(plistTemplate(withGrantParam(dl, a), cm.bundleID, cm.version, cm.title)))
+			return
+		}
+		if strings.Contains(dl, "?") {
+			c.Data(http.StatusOK, "application/xml", []byte(plistTemplate(dl, cm.bundleID, cm.version, cm.title)))
 			return
 		}
 		xKey := "mxml:" + cm.relID + "\x00" + dl

@@ -110,7 +110,7 @@ func TestDownloadUsesVariantProductWhenLegacyAppIDIsEmpty(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodGet, "/d/"+release.ID, nil)
 	c.Params = gin.Params{{Key: "releaseID", Value: release.ID}}
 
-	Download(db)(c)
+	Download(db, config.Default())(c)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d body=%s", rr.Code, rr.Body.String())
@@ -134,7 +134,7 @@ func TestDownloadDoesNotCountMissingFileAsDownload(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodGet, "/d/"+release.ID, nil)
 	c.Params = gin.Params{{Key: "releaseID", Value: release.ID}}
 
-	Download(db)(c)
+	Download(db, config.Default())(c)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected status 404, got %d body=%s", rr.Code, rr.Body.String())

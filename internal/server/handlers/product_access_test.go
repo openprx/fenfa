@@ -92,7 +92,7 @@ func TestLockedProductEnforcedOnPageFilesAndManifest(t *testing.T) {
 	g := gin.New()
 	g.GET("/api/products/:productID", ProductDetailJSON(db, cfg))
 	g.POST("/api/products/:productID/unlock", ProductUnlock(db, cfg))
-	g.GET("/d/:releaseID", Download(db))
+	g.GET("/d/:releaseID", Download(db, cfg))
 	g.GET("/ios/:releaseID/manifest.plist", IOSManifest(db, cfg))
 	do := func(method, target, body, cookie string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))

@@ -31,6 +31,9 @@ func main() {
 		fmt.Printf("fenfa-server %s (%s)\n", version, commit)
 		return
 	}
+	if len(args) > 0 && args[0] == "cache" {
+		log.Fatal(runCache(args[1:]))
+	}
 
 	fs := flag.NewFlagSet("fenfa-server", flag.ExitOnError)
 	var cfgPath string
@@ -76,7 +79,13 @@ func main() {
 		log.Fatalf("migrate failed: %v", err)
 	}
 
-	g := gin.Default()
+	g := gin.New()
+	g.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}), gin.Recovery())
+	if cfg.Server.LANCache.Origin != "" {
+		if err := g.SetTrustedProxies(cfg.Server.LANCache.TrustedProxies); err != nil {
+			log.Fatalf("configure LAN cache trusted proxies: %v", err)
+		}
+	}
 	g.StaticFS("/static/front", http.FS(web.Front()))
 	g.StaticFS("/static/admin", http.FS(web.Admin()))
 	server.RegisterRoutes(g, db, cfg)

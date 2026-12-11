@@ -266,6 +266,12 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 
 	var uploadedS3 *s3client.Client
 	var uploadedS3Key string
+	if cfg.Server.PrivateS3 && settings.StorageType == "s3" {
+		if _, err := privateS3Client(settings); err != nil {
+			errJSON(c, http.StatusServiceUnavailable, "S3", err.Error())
+			return
+		}
+	}
 	if settings.StorageType == "s3" && settings.S3Endpoint != "" && settings.S3Bucket != "" && settings.S3AccessKey != "" && settings.S3SecretKey != "" {
 		s3c := s3client.NewClient(settings.S3Endpoint, settings.S3Bucket, settings.S3AccessKey, settings.S3SecretKey)
 		s3Key := fmt.Sprintf("uploads/%s/%s/%s/%s", p.ProductID, p.VariantID, release.ID, filename)

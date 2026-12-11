@@ -350,7 +350,7 @@ func TestPropertyMissingFileZeroSideEffects(t *testing.T) {
 		_ = db.Create(rec).Error
 	}
 	eng := gin.New()
-	eng.GET("/d/:releaseID", Download(db))
+	eng.GET("/d/:releaseID", Download(db, config.Default()))
 	for i := 0; i < 10; i++ {
 		w := httptest.NewRecorder()
 		eng.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/d/rel_m", nil))

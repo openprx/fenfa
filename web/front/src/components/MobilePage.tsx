@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AppIcon } from './AppIcon'
 import { Icon } from './Icon'
 import { Sheet } from './Sheet'
 import { markProfileStarted, profileStartedRecently, useQrCode, useUdidStatus } from '../hooks'
-import { copyText, postEvent, triggerDownload } from '../lib/api'
+import { copyText, lanLink, postEvent, probeLAN, triggerDownload } from '../lib/api'
 import { archLabel, type ClientInfo } from '../lib/platform'
 import {
   changelogLines, cleanMinOS, extLabel, firstLine, formatDate, formatReleaseTime,
@@ -49,6 +49,10 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   )
   const [started, setStarted] = useState(false)
   const [progress, setProgress] = useState(false)
+  const [preparedLAN, setPreparedLAN] = useState<string | null>(null)
+  const [probingLAN, setProbingLAN] = useState(false)
+  const [usedLAN, setUsedLAN] = useState(false)
+  const lanProbe = useRef<AbortController | null>(null)
 
   const isIOS = variant.platform === 'ios'
   const isAndroid = variant.platform === 'android'
@@ -58,6 +62,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const needsReg = isIOS && !release.provisioning_profile?.provisions_all_devices
   const udid = useUdidStatus(needsReg ? variant.id : '', release.id)
   const checkingReg = needsReg && phase === 'unbound' && udid.checking
+  useEffect(() => () => lanProbe.current?.abort(), [])
 
   useEffect(() => {
     if (!needsReg || expired || webview || phase === 'done' || udid.checking) return
@@ -91,9 +96,20 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
     const href = `/udid/profile.mobileconfig?${p.toString()}`
     track('bind', href); window.location.href = href
   }
-  function downloadAndroid() {
+  function downloadAndroid(ticket = '') {
     const href = release.actions.download || ''
-    if (href) { track('download', href); setStarted(true); triggerDownload(href) }
+    if (href) { track('download', href); setStarted(true); setUsedLAN(Boolean(ticket)); triggerDownload(lanLink(href, ticket)) }
+  }
+
+  function installIOS(ticket = '') {
+    const href = release.actions.ios_install || ''
+    const manifest = release.actions.ios_manifest
+    track('install', href)
+    setPhase('done')
+    setUsedLAN(Boolean(ticket && manifest))
+    window.location.href = ticket && manifest
+      ? `itms-services://?action=download-manifest&url=${encodeURIComponent(lanLink(manifest, ticket))}`
+      : href
   }
 
   if (webview) {
@@ -126,18 +142,41 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const isDone = (!isAndroid && phase === 'done') || (isAndroid && started)
   const statusText = isAndroid ? (started ? '下载完成后点击通知栏安装包' : '') : phase === 'profile' ? '请在「设置」安装描述文件' : phase === 'done' ? '返回主屏幕查看进度' : ''
   const statusClass = joinClasses('status-line', isAndroid || phase === 'done' ? 'status-line--ready' : phase === 'profile' && 'status-line--accent')
-  const ctaLabel = isAndroid ? (started ? '已开始下载' : '下载安装包')
+  const ctaLabel = probingLAN ? '正在选择下载线路…' : isAndroid ? (started ? '已开始下载' : '下载安装包')
     : phase === 'unbound' ? (checkingReg ? '正在检查…' : '登记此设备')
     : phase === 'profile' ? (progress ? '正在检查…' : '我已完成登记')
-    : phase === 'done' ? '已发起安装' : canInstall ? '安装' : '暂不可安装'
+    : phase === 'done' ? '已发起安装' : canInstall ? (preparedLAN === null ? '安装' : '继续安装') : '暂不可安装'
   const ctaClass = joinClasses('cta', isDone && 'cta--done', !isAndroid && (phase === 'profile' || (phase === 'ready' && !canInstall)) && 'cta--secondary', ((!isAndroid && (phase === 'unbound' || (phase === 'ready' && canInstall))) || (isAndroid && !started)) && 'cta--primary')
   const subLabel = isAndroid && started ? '重新下载' : phase === 'profile' ? '重新下载描述文件' : phase === 'done' ? '重新发起' : ''
 
+  async function startDownload() {
+    const start = isAndroid ? downloadAndroid : installIOS
+    if (preparedLAN !== null) {
+      setPreparedLAN(null)
+      start(preparedLAN)
+      return
+    }
+    if (!release.lan_cache || !release.actions.download || (isAndroid && started)) {
+      start()
+      return
+    }
+    const controller = new AbortController()
+    lanProbe.current = controller
+    setProbingLAN(true)
+    const ticket = await probeLAN(release.actions.download, controller.signal)
+    if (controller.signal.aborted) return
+    lanProbe.current = null
+    setProbingLAN(false)
+    // Some browsers require a fresh tap to open the iOS system installer.
+    if (!isAndroid && navigator.userActivation?.isActive !== true) setPreparedLAN(ticket)
+    else start(ticket)
+  }
+
   function onCta() {
-    if (isAndroid) { if (started) { setStarted(false); window.setTimeout(downloadAndroid, 60) } else downloadAndroid(); return }
+    if (isAndroid) { void startDownload(); return }
     if (phase === 'unbound') startProfile()
     else if (phase === 'profile' || phase === 'waiting') refreshWithProgress()
-    else if (phase === 'ready' && canInstall) { track('install', release.actions.ios_install || ''); setPhase('done'); window.location.href = release.actions.ios_install || '' }
+    else if (phase === 'ready' && canInstall) void startDownload()
   }
 
   return (
@@ -156,10 +195,12 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
         {pinned && firstLine(release.changelog) ? <p className="m-note">{firstLine(release.changelog)}</p> : null}
         {statusText ? <p className={statusClass} role="status" aria-live="polite"><span className="dot" aria-hidden="true" /><span>{statusText}</span></p> : null}
         <div className="m-action-area">
-          <button type="button" className={ctaClass} onClick={onCta} disabled={checkingReg || (!isAndroid && (phase === 'done' || (phase === 'ready' && !canInstall)))}>
+          <button type="button" className={ctaClass} onClick={onCta} disabled={probingLAN || checkingReg || (!isAndroid && (phase === 'done' || (phase === 'ready' && !canInstall)))}>
             {isDone && <Icon name="check" size={18} />}<span>{ctaLabel}</span>
           </button>
-          {subLabel ? <button type="button" className="sub-action" onClick={isAndroid ? () => setStarted(false) : () => (phase === 'done' ? setPhase('ready') : startProfile())}>{subLabel}</button> : null}
+          {usedLAN && isDone ? (
+            <button type="button" className="sub-action" onClick={() => isAndroid ? downloadAndroid() : installIOS()}>使用公网重新下载</button>
+          ) : subLabel ? <button type="button" className="sub-action" onClick={isAndroid ? () => setStarted(false) : () => (phase === 'done' ? setPhase('ready') : startProfile())}>{subLabel}</button> : null}
         </div>
       </section>
       <section className="notes-wrap" aria-label="更新内容">

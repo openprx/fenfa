@@ -13,7 +13,13 @@
     "db_path": "data/fenfa.db",
     "dev_proxy_front": "",
     "dev_proxy_admin": "",
-    "signing_dir": ""
+    "signing_dir": "",
+    "private_s3": false,
+    "lan_cache": {
+      "origin": "",
+      "office_networks": [],
+      "trusted_proxies": []
+    }
   },
   "auth": {
     "admin_tokens": []

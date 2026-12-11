@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/openprx/fenfa/internal/config"
+	"github.com/openprx/fenfa/internal/lancache"
 	"github.com/openprx/fenfa/internal/server/handlers"
 	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
@@ -83,7 +84,10 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	g.GET("/icon/:appID", handlers.AppIcon(db))
 	g.GET("/icon/products/:productID", handlers.ProductIcon(db))
 	g.GET("/ios/:releaseID/manifest.plist", handlers.IOSManifest(db, cfg))
-	g.GET("/d/:releaseID", handlers.Download(db))
+	g.GET("/d/:releaseID", handlers.Download(db, cfg))
+	if cfg.Server.LANCache.Origin != "" {
+		g.GET(lancache.FeedPath, handlers.LANCacheReleases(db, cfg))
+	}
 	g.POST("/events", handlers.PostEvent(db))
 	g.GET("/udid/profile.mobileconfig", handlers.UDIDProfile(db, cfg))
 	g.POST("/udid/callback", handlers.UDIDCallback(db, cfg))

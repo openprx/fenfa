@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -25,6 +26,8 @@ type Config struct {
 		DevProxyAdmin    string   `json:"dev_proxy_admin"`
 		MCPEnabled       bool     `json:"mcp_enabled"`
 		SigningDir       string   `json:"signing_dir"`
+		PrivateS3        bool     `json:"private_s3"`
+		LANCache         LANCache `json:"lan_cache"`
 		// SecretKey encrypts signing material in the database. It is read
 		// only from FENFA_SECRET_KEY so it never lands in config files or /data.
 		SecretKey []byte `json:"-"`
@@ -32,6 +35,13 @@ type Config struct {
 	Auth struct {
 		AdminTokens []string `json:"admin_tokens"`
 	} `json:"auth"`
+}
+
+type LANCache struct {
+	Origin         string   `json:"origin"`
+	OfficeNetworks []string `json:"office_networks"`
+	TrustedProxies []string `json:"trusted_proxies"`
+	Key            []byte   `json:"-"`
 }
 
 func Default() *Config {
@@ -65,6 +75,9 @@ func Load(path string) (*Config, error) {
 		c.Server.PrimaryDomain = c.Server.BaseURL
 	}
 	if err := applyEnv(c); err != nil {
+		return nil, err
+	}
+	if err := c.validateLANCache(); err != nil {
 		return nil, err
 	}
 	if c.Server.MCPEnabled {
@@ -119,6 +132,39 @@ func applyEnv(c *Config) error {
 		c.Server.SecretKey = key
 	}
 	return nil
+}
+
+func (c *Config) validateLANCache() error {
+	cache := &c.Server.LANCache
+	if cache.Origin == "" {
+		return nil
+	}
+	cache.Origin = strings.TrimRight(cache.Origin, "/")
+	if !c.Server.PrivateS3 || !IsHTTPSOrigin(cache.Origin) || len(cache.OfficeNetworks) == 0 {
+		return errors.New("lan_cache requires private_s3, an HTTPS origin and office_networks")
+	}
+	for _, network := range cache.OfficeNetworks {
+		if _, err := netip.ParsePrefix(network); err != nil {
+			return fmt.Errorf("invalid office network %q: use CIDR notation", network)
+		}
+	}
+	var err error
+	cache.Key, err = LANCacheKey()
+	return err
+}
+
+func IsHTTPSOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+		u.EscapedPath() == "" && u.RawQuery == "" && !u.ForceQuery && !strings.Contains(raw, "#")
+}
+
+func LANCacheKey() ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(os.Getenv("FENFA_LAN_CACHE_KEY"))
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("FENFA_LAN_CACHE_KEY must be 32 random bytes in base64 (openssl rand -base64 32)")
+	}
+	return key, nil
 }
 
 func (c *Config) GetPrimaryDomain() string {

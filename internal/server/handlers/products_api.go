@@ -108,6 +108,9 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 					"min_os": r.MinOS, "changelog": r.Changelog, "notarized": r.Notarized,
 					"actions": releaseActions(productKey, v.Platform, domains, r.ID, grantParam),
 				}
+				if cfg.Server.LANCache.Origin != "" && strings.HasPrefix(r.StoragePath, "s3://") {
+					rd["lan_cache"] = true
+				}
 				if p, ok := profileMap[r.ID]; ok {
 					rd["provisioning_profile"] = formatProvisioningProfile(p)
 				}

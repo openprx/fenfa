@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
 )
@@ -144,7 +145,7 @@ func filenamePart(s string) string {
 	return strings.Trim(strings.Join(words, "-"), ".-")
 }
 
-func Download(db *gorm.DB) gin.HandlerFunc {
+func Download(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var rel store.Release
 		if db.Where("id = ?", c.Param("releaseID")).First(&rel).Error != nil {
@@ -182,14 +183,24 @@ func Download(db *gorm.DB) gin.HandlerFunc {
 				return tx.Create(&store.Event{Type: "download", AppID: rel.AppID, VariantID: rel.VariantID, ReleaseID: rel.ID, IP: c.ClientIP(), UA: c.Request.UserAgent()}).Error
 			})
 		}
+		probe := cfg.Server.LANCache.Origin != "" && c.Query("lan") == "probe"
 		if strings.HasPrefix(rel.StoragePath, "s3://") {
 			settings, _ := getCachedSettings(db)
+			if cfg.Server.PrivateS3 {
+				downloadPrivateS3(c, cfg, rel, settings, filename, recordDownload)
+				return
+			}
 			if settings.S3PublicURL == "" {
 				errJSON(c, http.StatusNotFound, "NOT_FOUND", "S3 public URL not configured")
 				return
 			}
 			recordDownload()
 			c.Redirect(http.StatusFound, strings.TrimRight(settings.S3PublicURL, "/")+"/"+strings.TrimPrefix(rel.StoragePath, "s3://"))
+			return
+		}
+		if probe {
+			c.Header("Cache-Control", "no-store")
+			c.Status(http.StatusNoContent)
 			return
 		}
 		if _, err := os.Stat(rel.StoragePath); err != nil {

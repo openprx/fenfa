@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -16,8 +18,12 @@ type Client struct {
 }
 
 func NewClient(endpoint, bucket, accessKey, secretKey string) *Client {
+	region := os.Getenv("FENFA_S3_REGION")
+	if region == "" {
+		region = "auto"
+	}
 	cfg := aws.Config{
-		Region:      "auto",
+		Region:      region,
 		Credentials: credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),
 	}
 	return &Client{
@@ -27,6 +33,28 @@ func NewClient(endpoint, bucket, accessKey, secretKey string) *Client {
 			o.UsePathStyle = true
 		}),
 	}
+}
+
+func (c *Client) PresignDownload(ctx context.Context, key, disposition string, ttl time.Duration) (string, error) {
+	input := &s3.GetObjectInput{Bucket: aws.String(c.bucket), Key: aws.String(key)}
+	if disposition != "" {
+		input.ResponseContentDisposition = aws.String(disposition)
+	}
+	result, err := s3.NewPresignClient(c.client).PresignGetObject(ctx, input, func(o *s3.PresignOptions) {
+		o.Expires = ttl
+	})
+	if err != nil {
+		return "", err
+	}
+	return result.URL, nil
+}
+
+func (c *Client) Download(ctx context.Context, key string) (io.ReadCloser, error) {
+	object, err := c.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.bucket), Key: aws.String(key)})
+	if err != nil {
+		return nil, err
+	}
+	return object.Body, nil
 }
 
 func (c *Client) Upload(ctx context.Context, key string, body io.Reader, contentType string) error {

@@ -177,7 +177,7 @@ func TestFormalFSMProductVariantReleaseLifecycle(t *testing.T) {
 	r.DELETE("/admin/api/releases/:releaseID", AdminDeleteRelease(db))
 	r.POST("/upload", Upload(db, cfg))
 	r.GET("/api/products/:productID", ProductDetailJSON(db, cfg))
-	r.GET("/d/:releaseID", Download(db))
+	r.GET("/d/:releaseID", Download(db, cfg))
 	r.GET("/ios/:releaseID/manifest.plist", IOSManifest(db, cfg))
 	r.GET("/icon/products/:productID", ProductIcon(db))
 	r.GET("/udid/profile.mobileconfig", UDIDProfile(db, cfg))
