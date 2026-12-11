@@ -95,6 +95,9 @@ func TestPropertyClientServerContractParity(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.POST("/admin/api/parse-app", handlers.ParseAppInfo())
+	r.GET("/admin/api/upload-config", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{"storage_type": "local"}})
+	})
 	ts := httptest.NewServer(r)
 	defer ts.Close()
 

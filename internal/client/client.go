@@ -250,8 +250,12 @@ func (c *Client) DeleteRelease(ctx context.Context, releaseID string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/admin/api/releases/"+url.PathEscape(releaseID), nil, nil, nil)
 }
 func (c *Client) ParseApp(ctx context.Context, filePath string) (map[string]any, error) {
+	base, err := c.uploadBase(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var result map[string]any
-	return result, c.doMultipart(ctx, c.uploadBase()+"/admin/api/parse-app", "app_file", filePath, nil, nil, &result)
+	return result, c.doMultipart(ctx, base+"/admin/api/parse-app", "app_file", filePath, nil, nil, &result)
 }
 
 func (c *Client) Upload(ctx context.Context, req UploadRequest) (*UploadResult, error) {
@@ -268,15 +272,28 @@ func (c *Client) Upload(ctx context.Context, req UploadRequest) (*UploadResult, 
 	if req.Smart {
 		path = "/smart-upload"
 	}
+	base, err := c.uploadBase(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var result UploadResult
-	return &result, c.doMultipart(ctx, c.uploadBase()+path, "app_file", req.FilePath, fields, req.OnProgress, &result)
+	return &result, c.doMultipart(ctx, base+path, "app_file", req.FilePath, fields, req.OnProgress, &result)
 }
 
-func (c *Client) uploadBase() string {
-	if c.UploadURL != "" {
-		return NormalizeServerURL(c.UploadURL)
+// uploadBase picks where file uploads go: the explicit upload URL, else the
+// upload domain set in the server's settings, else the server itself.
+func (c *Client) uploadBase(ctx context.Context) (string, error) {
+	if c.UploadURL != "" || c.BaseURL == "" {
+		return NormalizeServerURL(c.UploadURL), nil
 	}
-	return c.BaseURL
+	cfg, err := c.UploadConfig(ctx)
+	if err != nil {
+		return "", err
+	}
+	if d := NormalizeServerURL(cfg.UploadDomain); d != "" {
+		return d, nil
+	}
+	return c.BaseURL, nil
 }
 
 func (c *Client) doMultipart(ctx context.Context, endpoint, fileField, filePath string, fields map[string]string, onProgress func(sent, total int64), out any) error {

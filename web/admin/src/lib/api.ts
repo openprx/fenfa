@@ -91,10 +91,16 @@ export const deleteShareLink = (pid: string, id: string) => jsonReq<void>(`/admi
 export const testProductWebhook = (pid: string) => jsonReq<{ sent: boolean }>(`/admin/api/products/${enc(pid)}/webhook/test`, 'POST')
 
 export interface ParseResult { app_name?: string; bundle_id?: string; package_name?: string; version?: string; version_name?: string; build?: string | number; version_code?: number; min_os?: string; platform?: string }
-export function parseApp(file: File): Promise<ParseResult> {
+// File uploads go to the upload domain from system settings when one is set.
+async function uploadBase(): Promise<string> {
+  const d = ((await api<{ upload_domain?: string }>('/admin/api/upload-config')).upload_domain || '').trim().replace(/\/+$/, '')
+  return !d || /^https?:\/\//i.test(d) ? d : `https://${d}`
+}
+
+export async function parseApp(file: File): Promise<ParseResult> {
   const form = new FormData()
   form.append('app_file', file)
-  return api<ParseResult>('/admin/api/parse-app', { method: 'POST', body: form })
+  return api<ParseResult>(`${await uploadBase()}/admin/api/parse-app`, { method: 'POST', body: form })
 }
 
 export interface UploadResponse {
@@ -103,10 +109,11 @@ export interface UploadResponse {
   urls: { page: string; release_page: string; download: string; ios_manifest?: string; ios_install?: string }
 }
 
-export function uploadRelease(form: FormData, onProgress: (percent: number) => void): Promise<UploadResponse> {
+export async function uploadRelease(form: FormData, onProgress: (percent: number) => void): Promise<UploadResponse> {
+  const base = await uploadBase()
   return new Promise((resolve, reject) => {
     const req = new XMLHttpRequest()
-    req.open('POST', '/smart-upload')
+    req.open('POST', `${base}/smart-upload`)
     req.setRequestHeader('X-Auth-Token', getToken())
     req.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)) }
     req.onload = () => {
